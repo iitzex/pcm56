@@ -1,7 +1,7 @@
 # ==============================================================================
 # System Configuration
 # ==============================================================================
-SYSCONFIG CONFIG_IOVOLTAGE=3.3 COMPRESS_CONFIG=ON MCCLK_FREQ=62 MASTER_SPI_PORT=ENABLE SLAVE_SPI_PORT=DISABLE SLAVE_PARALLEL_PORT=DISABLE;
+SYSCONFIG CONFIG_IOVOLTAGE=3.3 COMPRESS_CONFIG=ON MCCLK_FREQ=62 MASTER_SPI_PORT=ENABLE SLAVE_SPI_PORT=DISABLE SLAVE_PARALLEL_PORT=DISABLE BACKGROUND_RECONFIG=OFF;
 
 # ==============================================================================
 # System Clock & Reset
@@ -17,39 +17,40 @@ IOBUF  PORT "rst_i" IO_TYPE=LVCMOS33 PULLMODE=DOWN;
 # I2S Input (from Receiver)
 # ==============================================================================
 LOCATE COMP "lrck_i" SITE "P2";
-IOBUF  PORT "lrck_i" IO_TYPE=LVCMOS33;
+IOBUF  PORT "lrck_i" IO_TYPE=LVCMOS33 PULLMODE=NONE;
 
 LOCATE COMP "bck_i"  SITE "R2";
-IOBUF  PORT "bck_i"  IO_TYPE=LVCMOS33;
+IOBUF  PORT "bck_i"  IO_TYPE=LVCMOS33 PULLMODE=NONE;
+FREQUENCY PORT "bck_i" 12.0 MHZ;
 
 LOCATE COMP "data_i" SITE "N6";
-IOBUF  PORT "data_i" IO_TYPE=LVCMOS33;
+IOBUF  PORT "data_i" IO_TYPE=LVCMOS33 PULLMODE=NONE;
 
 
 # ==============================================================================
 # DAC Outputs (PCM56 Serial Interface)
 # ==============================================================================
 
-# -----------------------------------------------------------------------------# ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # CH2 - Left Channel (J7 Header)
 # ------------------------------------------------------------------------------
 LOCATE COMP "bck2_o" SITE "F15";
-IOBUF  PORT "bck2_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+IOBUF  PORT "bck2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "le2_o"  SITE "G15";
-IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST IOB=TRUE;
+IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
 
 LOCATE COMP "sdo2_o" SITE "G16";
-IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST IOB=TRUE;
+IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
 
 # ------------------------------------------------------------------------------
 # CH3 - Right Channel (J8 Header)
 # ------------------------------------------------------------------------------
 LOCATE COMP "bck3_o" SITE "B16";
-IOBUF  PORT "bck3_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+IOBUF  PORT "bck3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "le3_o"  SITE "C16";
-IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST IOB=TRUE;
+IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
 
 LOCATE COMP "sdo3_o" SITE "D16";
-IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST IOB=TRUE;
+IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;

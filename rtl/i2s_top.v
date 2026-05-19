@@ -31,17 +31,12 @@ module i2s_top #(
     assign rst_unused = rst_i;
 
     // --------------------------------------------------------------------------
-    // Clock Inversion Option
-    // --------------------------------------------------------------------------
-    wire bck_w = (INV_BCK == 1) ? ~bck_i : bck_i;
-
-    // --------------------------------------------------------------------------
     // Robust Internal Power-On Reset (POR) Generator
     // --------------------------------------------------------------------------
     reg [1:0] por_counter = 2'd0;
     reg rst_internal = 1'b1;
 
-    always @(posedge bck_w) begin
+    always @(posedge bck_i) begin
         if (por_counter < 2'd3) begin
             por_counter  <= por_counter + 2'd1;
             rst_internal <= 1'b1;
@@ -56,7 +51,7 @@ module i2s_top #(
     reg lrck_sync0 = 1'b0, lrck_sync1 = 1'b0;
     reg data_sync0 = 1'b0, data_sync1 = 1'b0;
 
-    always @(posedge bck_w or posedge rst_internal) begin
+    always @(posedge bck_i or posedge rst_internal) begin
         if (rst_internal) begin
             lrck_sync0 <= 1'b0;
             lrck_sync1 <= 1'b0;
@@ -90,7 +85,7 @@ module i2s_top #(
         .FORMAT_I2S(FORMAT_I2S),
         .WIDTH(24)
     ) receiver_inst (
-        .bck_i(bck_w),
+        .bck_i(bck_i),
         .rst_i(rst_internal),
         .lrck_i(lrck_sync1),
         .data_i(data_sync1),
@@ -106,7 +101,7 @@ module i2s_top #(
         .IN_WIDTH(24),
         .OUT_WIDTH(16)
     ) dsp_inst (
-        .clk_i(bck_w),
+        .clk_i(bck_i),
         .rst_i(rst_internal),
         .frame_done_i(rx_frame_done),
         .left_data_i(rx_left_data),
@@ -120,7 +115,7 @@ module i2s_top #(
         .FORMAT_I2S(FORMAT_I2S),
         .WIDTH(16)
     ) transmitter_inst (
-        .bck_i(bck_w),
+        .bck_i(bck_i),
         .rst_i(rst_internal),
         .left_data_i(dsp_left_data),
         .right_data_i(dsp_right_data),
@@ -133,9 +128,31 @@ module i2s_top #(
     );
 
     // --------------------------------------------------------------------------
-    // Continuous Bit Clock Outputs (No Gating, Highly Stable)
+    // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
     // --------------------------------------------------------------------------
-    assign bck2_o = bck_w;
-    assign bck3_o = bck_w;
+`ifdef SYNTHESIS
+    wire oddr_d0 = !INV_BCK;
+    wire oddr_d1 = INV_BCK;
+
+    ODDRX1F oddr_bck2 (
+        .D0(oddr_d0),
+        .D1(oddr_d1),
+        .SCLK(bck_i),
+        .RST(rst_internal),
+        .Q(bck2_o)
+    );
+
+    ODDRX1F oddr_bck3 (
+        .D0(oddr_d0),
+        .D1(oddr_d1),
+        .SCLK(bck_i),
+        .RST(rst_internal),
+        .Q(bck3_o)
+    );
+`else
+    // Behavioral Model for local iverilog testbench compatibility
+    assign bck2_o = (INV_BCK == 1) ? ~bck_i : bck_i;
+    assign bck3_o = (INV_BCK == 1) ? ~bck_i : bck_i;
+`endif
 
 endmodule
