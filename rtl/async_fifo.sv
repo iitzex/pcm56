@@ -44,8 +44,10 @@ module async_fifo #(
     assign dout = dout_reg;
 
     // Binary to Gray
-    wire [ADDR_WIDTH:0] next_wr_ptr_gray = (wr_ptr + 1'b1) ^ ((wr_ptr + 1'b1) >> 1);
-    wire [ADDR_WIDTH:0] next_rd_ptr_gray = (rd_ptr + 1'b1) ^ ((rd_ptr + 1'b1) >> 1);
+    wire [ADDR_WIDTH:0] wr_ptr_next = wr_ptr + {{ADDR_WIDTH{1'b0}}, 1'b1};
+    wire [ADDR_WIDTH:0] rd_ptr_next = rd_ptr + {{ADDR_WIDTH{1'b0}}, 1'b1};
+    wire [ADDR_WIDTH:0] wr_ptr_gray_next = wr_ptr_next ^ (wr_ptr_next >> 1);
+    wire [ADDR_WIDTH:0] rd_ptr_gray_next = rd_ptr_next ^ (rd_ptr_next >> 1);
 
     // Empty and Full Logic
     assign empty = (rd_ptr_gray == wr_ptr_gray_sync2);
@@ -57,8 +59,8 @@ module async_fifo #(
             wr_ptr      <= 0;
             wr_ptr_gray <= 0;
         end else if (wr_en && !full) begin
-            wr_ptr      <= wr_ptr + 1'b1;
-            wr_ptr_gray <= next_wr_ptr_gray;
+            wr_ptr      <= wr_ptr_next;
+            wr_ptr_gray <= wr_ptr_gray_next;
         end
     end
 
@@ -75,8 +77,8 @@ module async_fifo #(
             rd_ptr      <= 0;
             rd_ptr_gray <= 0;
         end else if (rd_en && !empty) begin
-            rd_ptr      <= rd_ptr + 1'b1;
-            rd_ptr_gray <= next_rd_ptr_gray;
+            rd_ptr      <= rd_ptr_next;
+            rd_ptr_gray <= rd_ptr_gray_next;
         end
     end
     

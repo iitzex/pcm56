@@ -17,12 +17,18 @@ module timing_gen (
     // --------------------------------------------------------------------------
     // clean_bck waveform and clock-enable strobes from mck_i
     // --------------------------------------------------------------------------
-    // Assuming mck_i is 256Fs, we divide by 4 to get 64Fs clean_bck.
+    // Assuming mck_i is 256Fs, divide by 4 to get 64Fs clean_bck.
+    localparam [1:0] BCK_HALF_DIV = 2'd1;
+    localparam [5:0] RIGHT_SLOT_END = 6'd31;
+    localparam [5:0] FRAME_END = 6'd63;
+
     reg [1:0] clean_bck_div = 0;
 
-    assign clean_bck_pos_ce_o = (clean_bck_div >= 2'd1) && !clean_bck_o;
-    assign clean_bck_neg_ce_o = (clean_bck_div >= 2'd1) &&  clean_bck_o;
-    assign clean_frame_done_o = clean_bck_pos_ce_o && (clean_bit_cnt_o == 6'd63);
+    wire clean_bck_toggle = (clean_bck_div >= BCK_HALF_DIV);
+
+    assign clean_bck_pos_ce_o = clean_bck_toggle && !clean_bck_o;
+    assign clean_bck_neg_ce_o = clean_bck_toggle &&  clean_bck_o;
+    assign clean_frame_done_o = clean_bck_pos_ce_o && (clean_bit_cnt_o == FRAME_END);
 
     always @(posedge mck_i or posedge rst_mck_i) begin
         if (rst_mck_i) begin
@@ -32,8 +38,8 @@ module timing_gen (
             clean_lrck_o       <= 0;
             clean_lrck_d_o     <= 0;
         end else begin
-            // Toggle clean_bck every 2 mck_i cycles (Divide by 4)
-            if (clean_bck_div >= 2'd1) begin
+            // Toggle clean_bck every 2 mck_i cycles.
+            if (clean_bck_toggle) begin
                 clean_bck_div <= 0;
                 clean_bck_o   <= ~clean_bck_o;
 
@@ -41,8 +47,8 @@ module timing_gen (
                     clean_lrck_d_o  <= clean_lrck_o;
                     clean_bit_cnt_o <= clean_bit_cnt_o + 6'd1;
 
-                    if (clean_bit_cnt_o == 6'd31) clean_lrck_o <= 1'b1; // Right slot
-                    if (clean_bit_cnt_o == 6'd63) clean_lrck_o <= 1'b0; // Left slot
+                    if (clean_bit_cnt_o == RIGHT_SLOT_END) clean_lrck_o <= 1'b1;
+                    if (clean_bit_cnt_o == FRAME_END)      clean_lrck_o <= 1'b0;
                 end
             end else begin
                 clean_bck_div <= clean_bck_div + 2'd1;

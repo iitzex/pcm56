@@ -30,6 +30,9 @@ module i2s_top #(
     output wire sdo3_o
 );
 
+    localparam USE_FIFO = (ENABLE_FIFO != 0);
+    localparam USE_OS   = (ENABLE_OS != 0);
+
     // --------------------------------------------------------------------------
     // 1. Reset & Clock Domain Synchronization
     // --------------------------------------------------------------------------
@@ -108,12 +111,22 @@ module i2s_top #(
         .clean_frame_done_o(clean_frame_done)
     );
 
-    wire fifo_rd_en = (ENABLE_FIFO) ? clean_frame_done : 1'b0;
-
     // 4. Asynchronous BRAM FIFO (Elastic Buffer for Jitter Isolation)
     wire [47:0] fifo_din = {rx_left_data, rx_right_data};
     wire [47:0] fifo_dout;
     wire fifo_empty;
+    wire fifo_full;
+    wire fifo_wr_en = USE_FIFO ? (rx_frame_done && !fifo_full) : 1'b0;
+    wire fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty) : 1'b0;
+    reg  fifo_output_valid = 1'b0;
+
+    always @(posedge mck_i or posedge rst_mck) begin
+        if (rst_mck) begin
+            fifo_output_valid <= 1'b0;
+        end else if (clean_frame_done) begin
+            fifo_output_valid <= fifo_rd_en;
+        end
+    end
     
     async_fifo #(
         .DATA_WIDTH(48),
@@ -121,9 +134,9 @@ module i2s_top #(
     ) jitter_fifo (
         .wr_clk(bck_i),
         .wr_rst(rst_internal),
-        .wr_en(rx_frame_done),
+        .wr_en(fifo_wr_en),
         .din(fifo_din),
-        .full(), // Let it slip if overrun
+        .full(fifo_full),
         
         .rd_clk(mck_i),
         .rd_rst(rst_mck),
@@ -132,18 +145,18 @@ module i2s_top #(
         .empty(fifo_empty)
     );
 
-    wire active_rst = (ENABLE_FIFO) ? rst_mck : rst_internal;
-    wire stage_clk  = (ENABLE_FIFO) ? mck_i : bck_i;
-    wire stage_pos_ce = (ENABLE_FIFO) ? clean_bck_pos_ce : 1'b1;
-    wire stage_neg_ce = (ENABLE_FIFO) ? clean_bck_neg_ce : 1'b1;
+    wire active_rst   = USE_FIFO ? rst_mck : rst_internal;
+    wire stage_clk    = USE_FIFO ? mck_i : bck_i;
+    wire stage_pos_ce = USE_FIFO ? clean_bck_pos_ce : 1'b1;
+    wire stage_neg_ce = USE_FIFO ? clean_bck_neg_ce : 1'b1;
     
     // Mux timing signals based on ENABLE_FIFO
-    wire        stage_bck      = (ENABLE_FIFO) ? clean_bck : bck_i;
-    wire        stage_lrck_d   = (ENABLE_FIFO) ? clean_lrck_d : rx_lrck_d;
-    wire [5:0]  stage_bit_cnt  = (ENABLE_FIFO) ? clean_bit_cnt : rx_bit_cnt;
-    wire [23:0] stage_left_in  = (ENABLE_FIFO) ? fifo_dout[47:24] : rx_left_data;
-    wire [23:0] stage_right_in = (ENABLE_FIFO) ? fifo_dout[23:0]  : rx_right_data;
-    wire        stage_frame_done = (ENABLE_FIFO) ? clean_frame_done : rx_frame_done;
+    wire        stage_bck      = USE_FIFO ? clean_bck : bck_i;
+    wire        stage_lrck_d   = USE_FIFO ? clean_lrck_d : rx_lrck_d;
+    wire [5:0]  stage_bit_cnt  = USE_FIFO ? clean_bit_cnt : rx_bit_cnt;
+    wire [23:0] stage_left_in  = USE_FIFO ? fifo_dout[47:24] : rx_left_data;
+    wire [23:0] stage_right_in = USE_FIFO ? fifo_dout[23:0]  : rx_right_data;
+    wire        stage_frame_done = USE_FIFO ? (clean_frame_done && fifo_output_valid) : rx_frame_done;
 
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
     wire [23:0] os_left_data;
@@ -165,9 +178,9 @@ module i2s_top #(
 
     // DSP Path Multiplexing
     // dsp_update at bit_cnt==1 (Phase1) and bit_cnt==33 (Phase0) for 2x OS
-    wire [23:0] dsp_in_left  = (ENABLE_OS == 1) ? os_left_data  : stage_left_in;
-    wire [23:0] dsp_in_right = (ENABLE_OS == 1) ? os_right_data : stage_right_in;
-    wire        dsp_update   = (ENABLE_OS == 1) ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
+    wire [23:0] dsp_in_left  = USE_OS ? os_left_data  : stage_left_in;
+    wire [23:0] dsp_in_right = USE_OS ? os_right_data : stage_right_in;
+    wire        dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
     audio_dsp #(
@@ -207,31 +220,25 @@ module i2s_top #(
     // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
     // --------------------------------------------------------------------------
 `ifdef SYNTHESIS
-    generate
-        if (ENABLE_FIFO) begin : gen_clean_bck_output
-            assign bck2_o = (INV_BCK == 1) ? ~clean_bck : clean_bck;
-            assign bck3_o = (INV_BCK == 1) ? ~clean_bck : clean_bck;
-        end else begin : gen_passthrough_bck_output
-            wire oddr_d0 = !INV_BCK;
-            wire oddr_d1 = INV_BCK;
+    wire bck_oddr_clk = USE_FIFO ? clean_bck : bck_i;
+    wire oddr_d0 = !INV_BCK;
+    wire oddr_d1 = INV_BCK;
 
-            ODDRX1F oddr_bck2 (
-                .D0(oddr_d0),
-                .D1(oddr_d1),
-                .SCLK(stage_bck),
-                .RST(active_rst),
-                .Q(bck2_o)
-            );
+    ODDRX1F oddr_bck2 (
+        .D0(oddr_d0),
+        .D1(oddr_d1),
+        .SCLK(bck_oddr_clk),
+        .RST(active_rst),
+        .Q(bck2_o)
+    );
 
-            ODDRX1F oddr_bck3 (
-                .D0(oddr_d0),
-                .D1(oddr_d1),
-                .SCLK(stage_bck),
-                .RST(active_rst),
-                .Q(bck3_o)
-            );
-        end
-    endgenerate
+    ODDRX1F oddr_bck3 (
+        .D0(oddr_d0),
+        .D1(oddr_d1),
+        .SCLK(bck_oddr_clk),
+        .RST(active_rst),
+        .Q(bck3_o)
+    );
 `else
     // Behavioral Model for local iverilog testbench compatibility
     assign bck2_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;

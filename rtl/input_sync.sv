@@ -11,20 +11,20 @@ module input_sync (
     (* async_reg = "true" *) output reg data_sync_o
 );
 
-    (* async_reg = "true" *) reg lrck_sync0 = 1'b0;
-    (* async_reg = "true" *) reg data_sync0 = 1'b0;
+    (* async_reg = "true" *) reg lrck_meta = 1'b0;
+    (* async_reg = "true" *) reg data_meta = 1'b0;
 
     always @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
-            lrck_sync0  <= 1'b0;
+            lrck_meta   <= 1'b0;
             lrck_sync_o <= 1'b0;
-            data_sync0  <= 1'b0;
+            data_meta   <= 1'b0;
             data_sync_o <= 1'b0;
         end else begin
-            lrck_sync0  <= lrck_i;
-            lrck_sync_o <= lrck_sync0;
-            data_sync0  <= data_i;
-            data_sync_o <= data_sync0;
+            lrck_meta   <= lrck_i;
+            lrck_sync_o <= lrck_meta;
+            data_meta   <= data_i;
+            data_sync_o <= data_meta;
         end
     end
 

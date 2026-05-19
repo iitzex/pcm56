@@ -30,6 +30,8 @@ module pcm56_transmitter #(
                                            (bit_cnt_i >= 6'd63 || bit_cnt_i < WIDTH[5:0] + 6'd1);
 
     wire                       transmit_slot = (ENABLE_OS == 1) ? 1'b1 : (lrck_d_i == LRCK_LEFT_VAL);
+    wire                       serial_active = transmit_slot && (bit_cnt_i >= 6'd1) && (bit_cnt_i <= WIDTH[5:0]);
+    wire                       load_word = (bit_cnt_i == 6'd1);
 
     reg [WIDTH-1:0]            left_shift_out = 0;
     reg [WIDTH-1:0]            right_shift_out = 0;
@@ -46,11 +48,11 @@ module pcm56_transmitter #(
                     right_shift_out <= 0;
                 end else if (shift_ce_i) begin
                     // Transmit BOTH channels synchronously during the LEFT slot (and RIGHT slot if OS)
-                    if (transmit_slot && bit_cnt_i >= 6'd1 && bit_cnt_i <= WIDTH[5:0]) begin
-                        sdo2_o          <= (bit_cnt_i == 6'd1) ? left_data_i[WIDTH-1]  : left_shift_out[WIDTH-1];
-                        sdo3_o          <= (bit_cnt_i == 6'd1) ? right_data_i[WIDTH-1] : right_shift_out[WIDTH-1];
-                        left_shift_out  <= (bit_cnt_i == 6'd1) ? {left_data_i[WIDTH-2:0], 1'b0}  : {left_shift_out[WIDTH-2:0], 1'b0};
-                        right_shift_out <= (bit_cnt_i == 6'd1) ? {right_data_i[WIDTH-2:0], 1'b0} : {right_shift_out[WIDTH-2:0], 1'b0};
+                    if (serial_active) begin
+                        sdo2_o          <= load_word ? left_data_i[WIDTH-1]  : left_shift_out[WIDTH-1];
+                        sdo3_o          <= load_word ? right_data_i[WIDTH-1] : right_shift_out[WIDTH-1];
+                        left_shift_out  <= load_word ? {left_data_i[WIDTH-2:0], 1'b0}  : {left_shift_out[WIDTH-2:0], 1'b0};
+                        right_shift_out <= load_word ? {right_data_i[WIDTH-2:0], 1'b0} : {right_shift_out[WIDTH-2:0], 1'b0};
                     end else begin
                         sdo2_o <= 1'b0;
                         sdo3_o <= 1'b0;
@@ -73,11 +75,11 @@ module pcm56_transmitter #(
                     right_shift_out <= 0;
                 end else begin
                     // Transmit BOTH channels synchronously during the LEFT slot (and RIGHT slot if OS)
-                    if (transmit_slot && bit_cnt_i >= 6'd1 && bit_cnt_i <= WIDTH[5:0]) begin
-                        sdo2_o          <= (bit_cnt_i == 6'd1) ? left_data_i[WIDTH-1]  : left_shift_out[WIDTH-1];
-                        sdo3_o          <= (bit_cnt_i == 6'd1) ? right_data_i[WIDTH-1] : right_shift_out[WIDTH-1];
-                        left_shift_out  <= (bit_cnt_i == 6'd1) ? {left_data_i[WIDTH-2:0], 1'b0}  : {left_shift_out[WIDTH-2:0], 1'b0};
-                        right_shift_out <= (bit_cnt_i == 6'd1) ? {right_data_i[WIDTH-2:0], 1'b0} : {right_shift_out[WIDTH-2:0], 1'b0};
+                    if (serial_active) begin
+                        sdo2_o          <= load_word ? left_data_i[WIDTH-1]  : left_shift_out[WIDTH-1];
+                        sdo3_o          <= load_word ? right_data_i[WIDTH-1] : right_shift_out[WIDTH-1];
+                        left_shift_out  <= load_word ? {left_data_i[WIDTH-2:0], 1'b0}  : {left_shift_out[WIDTH-2:0], 1'b0};
+                        right_shift_out <= load_word ? {right_data_i[WIDTH-2:0], 1'b0} : {right_shift_out[WIDTH-2:0], 1'b0};
                     end else begin
                         sdo2_o <= 1'b0;
                         sdo3_o <= 1'b0;

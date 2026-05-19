@@ -19,6 +19,14 @@ module oversampler_fir #(
     output logic [WIDTH-1:0] right_data_o = 0
 );
 
+    localparam int HISTORY_DEPTH = 16;
+    localparam [4:0] PHASE0_TAPS = 5'd16;
+    localparam [4:0] PHASE1_TAPS = 5'd15;
+    localparam [5:0] MID_FRAME_BIT = 6'd32;
+    localparam [1:0] PHASE_IDLE = 2'd0;
+    localparam [1:0] PHASE0 = 2'd1;
+    localparam [1:0] PHASE1 = 2'd2;
+
     // --------------------------------------------------------------------------
     // Coefficient ROM (case-based, no negative literals — use subtraction)
     // Phase 0 = Even taps (indices 0,2,...30) — 16 entries
@@ -43,6 +51,7 @@ module oversampler_fir #(
             4'd13: coeff_p0 = 25'sd235;
             4'd14: coeff_p0 = 25'sd0 - 25'sd4;
             4'd15: coeff_p0 = 25'sd0;
+            default: coeff_p0 = 25'sd0;
         endcase
     endfunction
 
@@ -82,12 +91,12 @@ module oversampler_fir #(
     // --------------------------------------------------------------------------
     // History Buffer (16 samples deep)
     // --------------------------------------------------------------------------
-    logic signed [WIDTH-1:0] history_l [0:15];
-    logic signed [WIDTH-1:0] history_r [0:15];
+    logic signed [WIDTH-1:0] history_l [0:HISTORY_DEPTH-1];
+    logic signed [WIDTH-1:0] history_r [0:HISTORY_DEPTH-1];
 
     initial begin
         int i;
-        for (i = 0; i < 16; i = i + 1) begin
+        for (i = 0; i < HISTORY_DEPTH; i = i + 1) begin
             history_l[i] = 0;
             history_r[i] = 0;
         end
@@ -97,7 +106,7 @@ module oversampler_fir #(
     // MAC State Machine
     // --------------------------------------------------------------------------
     logic [4:0]  mac_step = 0;
-    logic [1:0]  phase = 0;    // 0: Idle  1: Phase0 (Even)  2: Phase1 (Odd)
+    logic [1:0]  phase = PHASE_IDLE;
 
     logic signed [55:0] accum_l = 0, accum_r = 0;
     logic [WIDTH-1:0]   phase0_l = 0, phase0_r = 0;
@@ -115,7 +124,7 @@ module oversampler_fir #(
             accum_r     <= '0;
             phase0_l    <= '0; phase0_r <= '0;
             phase1_l    <= '0; phase1_r <= '0;
-            for (j=0; j<16; j=j+1) begin
+            for (j=0; j<HISTORY_DEPTH; j=j+1) begin
                 history_l[j] <= '0;
                 history_r[j] <= '0;
             end
@@ -127,7 +136,7 @@ module oversampler_fir #(
             if (bit_cnt_i == 6'd0) begin
                 left_data_o  <= phase1_l;
                 right_data_o <= phase1_r;
-            end else if (bit_cnt_i == 6'd32) begin
+            end else if (bit_cnt_i == MID_FRAME_BIT) begin
                 left_data_o  <= phase0_l;
                 right_data_o <= phase0_r;
             end
@@ -136,22 +145,22 @@ module oversampler_fir #(
             // Frame arrival: shift history, trigger Phase 0 MAC
             // ------------------------------------------------------------------
             if (frame_done_i) begin
-                for (int i = 15; i > 0; i--) begin
+                for (int i = HISTORY_DEPTH-1; i > 0; i--) begin
                     history_l[i] <= history_l[i-1];
                     history_r[i] <= history_r[i-1];
                 end
                 history_l[0] <= signed'(left_data_i);
                 history_r[0] <= signed'(right_data_i);
 
-                phase    <= 2'd1;
+                phase    <= PHASE0;
                 mac_step <= '0;
                 accum_l  <= '0;
                 accum_r  <= '0;
             end
 
             // Mid-frame: trigger Phase 1 MAC
-            if (bit_cnt_i == 6'd32 && phase == 2'd0) begin
-                phase    <= 2'd2;
+            if (bit_cnt_i == MID_FRAME_BIT && phase == PHASE_IDLE) begin
+                phase    <= PHASE1;
                 mac_step <= '0;
                 accum_l  <= '0;
                 accum_r  <= '0;
@@ -160,25 +169,25 @@ module oversampler_fir #(
             // ------------------------------------------------------------------
             // Sequential MAC (one multiply-add per cycle)
             // ------------------------------------------------------------------
-            if (phase == 2'd1) begin
-                if (mac_step < 5'd16) begin
+            if (phase == PHASE0) begin
+                if (mac_step < PHASE0_TAPS) begin
                     accum_l  <= accum_l + 56'($signed(history_l[mac_step[3:0]]) * $signed(coeff_p0(mac_step[3:0])));
                     accum_r  <= accum_r + 56'($signed(history_r[mac_step[3:0]]) * $signed(coeff_p0(mac_step[3:0])));
                     mac_step <= mac_step + 1'b1;
                 end else begin
                     phase0_l <= sat_trunc(accum_l);
                     phase0_r <= sat_trunc(accum_r);
-                    phase    <= 2'd0;
+                    phase    <= PHASE_IDLE;
                 end
-            end else if (phase == 2'd2) begin
-                if (mac_step < 5'd15) begin
+            end else if (phase == PHASE1) begin
+                if (mac_step < PHASE1_TAPS) begin
                     accum_l  <= accum_l + 56'($signed(history_l[mac_step[3:0]]) * $signed(coeff_p1(mac_step[3:0])));
                     accum_r  <= accum_r + 56'($signed(history_r[mac_step[3:0]]) * $signed(coeff_p1(mac_step[3:0])));
                     mac_step <= mac_step + 1'b1;
                 end else begin
                     phase1_l <= sat_trunc(accum_l);
                     phase1_r <= sat_trunc(accum_r);
-                    phase    <= 2'd0;
+                    phase    <= PHASE_IDLE;
                 end
             end
 

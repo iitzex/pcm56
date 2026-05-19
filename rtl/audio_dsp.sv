@@ -32,6 +32,9 @@ module audio_dsp #(
 
     // TPDF Noise: difference of two independent RPDF variables, centered at zero.
     localparam TRUNC_BITS = IN_WIDTH - OUT_WIDTH;
+    localparam signed [IN_WIDTH:0] MAX_VAL = $signed({2'b00, {(IN_WIDTH-1){1'b1}}});
+    localparam signed [IN_WIDTH:0] MIN_VAL = $signed({2'b11, {(IN_WIDTH-1){1'b0}}});
+
     wire signed [TRUNC_BITS:0] dither_l =
         $signed({1'b0, lfsr_l[TRUNC_BITS-1 : 0]}) -
         $signed({1'b0, lfsr_l[TRUNC_BITS*2-1 : TRUNC_BITS]});
@@ -46,10 +49,6 @@ module audio_dsp #(
     reg [IN_WIDTH-1:0]         right_stage0 = 0;
     reg [IN_WIDTH-1:0]         left_stage1 = 0;
     reg [IN_WIDTH-1:0]         right_stage1 = 0;
-
-    // Saturation Logic to prevent wrap-around overflow
-    wire signed [IN_WIDTH:0] MAX_VAL = (1 << (IN_WIDTH-1)) - 1;
-    wire signed [IN_WIDTH:0] MIN_VAL = -(1 << (IN_WIDTH-1));
 
     // Sign-extend dither to sample width and do signed addition.
     wire signed [IN_WIDTH:0] sum_l = $signed({left_stage0[IN_WIDTH-1], left_stage0}) + dither_l_ext;

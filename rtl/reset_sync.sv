@@ -10,6 +10,8 @@ module reset_sync (
     output reg  rst_mck
 );
 
+    localparam [1:0] POR_DONE = 2'd3;
+
     // --------------------------------------------------------------------------
     // BCK Domain POR
     // --------------------------------------------------------------------------
@@ -20,7 +22,7 @@ module reset_sync (
         if (!rst_ni) begin
             por_counter  <= 2'd0;
             rst_internal <= 1'b1;
-        end else if (por_counter < 2'd3) begin
+        end else if (por_counter < POR_DONE) begin
             por_counter  <= por_counter + 2'd1;
             rst_internal <= 1'b1;
         end else begin
@@ -38,7 +40,7 @@ module reset_sync (
         if (!rst_ni) begin
             por_counter_mck <= 2'd0;
             rst_mck         <= 1'b1;
-        end else if (por_counter_mck < 2'd3) begin
+        end else if (por_counter_mck < POR_DONE) begin
             por_counter_mck <= por_counter_mck + 2'd1;
             rst_mck         <= 1'b1;
         end else begin
