@@ -1,24 +1,26 @@
 // ==============================================================================
-// Reset generator with power-on hold and external active-low reset input.
+// Reset Generator with Power-On-Reset (POR) Hold and External Active-Low Input.
 // Reset asserts asynchronously and deasserts synchronously per clock domain.
+// SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
 // ==============================================================================
 module reset_sync (
-    input  wire bck_i,
-    input  wire mck_i,
-    input  wire rst_ni,
-    output reg  rst_internal,
-    output reg  rst_mck
+    input  logic bck_i,
+    input  logic mck_i,
+    input  logic rst_ni,
+    output logic rst_internal,
+    output logic rst_mck
 );
 
-    localparam [1:0] POR_DONE = 2'd3;
+    // Number of cycles to hold POR active (3 clock cycles)
+    localparam logic [1:0] POR_DONE = 2'd3;
 
     // --------------------------------------------------------------------------
-    // BCK Domain POR
+    // BCK Domain Power-On Reset (POR)
     // --------------------------------------------------------------------------
-    reg [1:0] por_counter = 2'd0;
+    logic [1:0] por_counter = 2'd0;
     initial rst_internal = 1'b1;
 
-    always @(posedge bck_i or negedge rst_ni) begin
+    always_ff @(posedge bck_i or negedge rst_ni) begin
         if (!rst_ni) begin
             por_counter  <= 2'd0;
             rst_internal <= 1'b1;
@@ -31,12 +33,12 @@ module reset_sync (
     end
 
     // --------------------------------------------------------------------------
-    // MCK Domain POR
+    // MCK Domain Power-On Reset (POR)
     // --------------------------------------------------------------------------
-    reg [1:0] por_counter_mck = 2'd0;
+    logic [1:0] por_counter_mck = 2'd0;
     initial rst_mck = 1'b1;
 
-    always @(posedge mck_i or negedge rst_ni) begin
+    always_ff @(posedge mck_i or negedge rst_ni) begin
         if (!rst_ni) begin
             por_counter_mck <= 2'd0;
             rst_mck         <= 1'b1;

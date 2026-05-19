@@ -2,17 +2,17 @@
 
 module i2s_tb;
 
-    reg mck;
-    reg rst_n;
-    reg bck;
+    logic mck;
+    logic rst_n;
+    logic bck;
 
     // --------------------------------------------------------------------------
     // Stimulus Signals
     // --------------------------------------------------------------------------
-    reg lrck_i2s;
-    reg data_i2s;
-    reg lrck_lj;
-    reg data_lj;
+    logic lrck_i2s;
+    logic data_i2s;
+    logic lrck_lj;
+    logic data_lj;
 
     // --------------------------------------------------------------------------
     // Output Wires
@@ -69,17 +69,17 @@ module i2s_tb;
     // Pattern Definitions
     // --------------------------------------------------------------------------
     localparam time CHECK_START_TIME = 165000;
-    localparam integer DITHER_TOLERANCE = 2;
+    localparam int DITHER_TOLERANCE = 2;
 
-    reg [23:0] left_pattern  = 24'hA5A5F0; // First 16-bit: A5A5 (F0 is truncated)
-    reg [23:0] right_pattern = 24'h5A5A3C; // First 16-bit: 5A5A (3C is truncated)
+    logic [23:0] left_pattern  = 24'hA5A5F0; // First 16-bit: A5A5 (F0 is truncated)
+    logic [23:0] right_pattern = 24'h5A5A3C; // First 16-bit: 5A5A (3C is truncated)
 
     task automatic check_sample(
         input string name,
         input [15:0] actual,
         input [15:0] expected
     );
-        integer diff;
+        int diff;
         begin
             diff = $signed(actual) - $signed(expected);
             if (diff < 0) diff = -diff;
@@ -95,8 +95,8 @@ module i2s_tb;
     // Transmit Tasks
     // --------------------------------------------------------------------------
     // Transmit 32-bit slot for I2S (MSB delayed by 1 BCK)
-    task transmit_i2s_channel(input [23:0] pattern);
-        integer i;
+    task automatic transmit_i2s_channel(input [23:0] pattern);
+        int i;
         begin
             data_i2s = 1'b0; // 1-bit delay
             for (i = 23; i >= 0; i = i - 1) begin
@@ -111,8 +111,8 @@ module i2s_tb;
     endtask
 
     // Transmit 32-bit slot for Left-Justified (MSB aligned with LRCK edge)
-    task transmit_lj_channel(input [23:0] pattern);
-        integer i;
+    task automatic transmit_lj_channel(input [23:0] pattern);
+        int i;
         begin
             for (i = 23; i >= 0; i = i - 1) begin
                 data_lj = pattern[i];
@@ -182,25 +182,25 @@ module i2s_tb;
     // Self-checking Emulated DAC Shift Registers
     // --------------------------------------------------------------------------
     // 1. I2S Checkers
-    reg [15:0] left_shift_i2s = 16'd0, right_shift_i2s = 16'd0;
-    reg [15:0] left_latched_i2s = 16'd0, right_latched_i2s = 16'd0;
+    logic [15:0] left_shift_i2s = 16'd0, right_shift_i2s = 16'd0;
+    logic [15:0] left_latched_i2s = 16'd0, right_latched_i2s = 16'd0;
 
-    always @(posedge bck2_i2s or negedge rst_n) begin
+    always_ff @(posedge bck2_i2s or negedge rst_n) begin
         if (!rst_n) left_shift_i2s <= 16'd0;
-        else     left_shift_i2s <= {left_shift_i2s[14:0], sdo2_i2s};
+        else        left_shift_i2s <= {left_shift_i2s[14:0], sdo2_i2s};
     end
 
-    always @(posedge bck3_i2s or negedge rst_n) begin
+    always_ff @(posedge bck3_i2s or negedge rst_n) begin
         if (!rst_n) right_shift_i2s <= 16'd0;
-        else     right_shift_i2s <= {right_shift_i2s[14:0], sdo3_i2s};
+        else        right_shift_i2s <= {right_shift_i2s[14:0], sdo3_i2s};
     end
 
-    always @(negedge le2_i2s or negedge rst_n) begin
+    always_ff @(negedge le2_i2s or negedge rst_n) begin
         if (!rst_n) left_latched_i2s <= 16'd0;
         else if ($time > 18000) left_latched_i2s <= left_shift_i2s;
     end
 
-    always @(negedge le3_i2s or negedge rst_n) begin
+    always_ff @(negedge le3_i2s or negedge rst_n) begin
         if (!rst_n) right_latched_i2s <= 16'd0;
         else if ($time > 18000) right_latched_i2s <= right_shift_i2s;
     end
@@ -218,25 +218,25 @@ module i2s_tb;
     end
 
     // 2. Left-Justified Checkers
-    reg [15:0] left_shift_lj = 16'd0, right_shift_lj = 16'd0;
-    reg [15:0] left_latched_lj = 16'd0, right_latched_lj = 16'd0;
+    logic [15:0] left_shift_lj = 16'd0, right_shift_lj = 16'd0;
+    logic [15:0] left_latched_lj = 16'd0, right_latched_lj = 16'd0;
 
-    always @(posedge bck2_lj or negedge rst_n) begin
+    always_ff @(posedge bck2_lj or negedge rst_n) begin
         if (!rst_n) left_shift_lj <= 16'd0;
-        else     left_shift_lj <= {left_shift_lj[14:0], sdo2_lj};
+        else        left_shift_lj <= {left_shift_lj[14:0], sdo2_lj};
     end
 
-    always @(posedge bck3_lj or negedge rst_n) begin
+    always_ff @(posedge bck3_lj or negedge rst_n) begin
         if (!rst_n) right_shift_lj <= 16'd0;
-        else     right_shift_lj <= {right_shift_lj[14:0], sdo3_lj};
+        else        right_shift_lj <= {right_shift_lj[14:0], sdo3_lj};
     end
 
-    always @(negedge le2_lj or negedge rst_n) begin
+    always_ff @(negedge le2_lj or negedge rst_n) begin
         if (!rst_n) left_latched_lj <= 16'd0;
         else if ($time > 18000) left_latched_lj <= left_shift_lj;
     end
 
-    always @(negedge le3_lj or negedge rst_n) begin
+    always_ff @(negedge le3_lj or negedge rst_n) begin
         if (!rst_n) right_latched_lj <= 16'd0;
         else if ($time > 18000) right_latched_lj <= right_shift_lj;
     end

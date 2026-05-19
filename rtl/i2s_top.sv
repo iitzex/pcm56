@@ -1,43 +1,45 @@
 // ==============================================================================
 // I2S to Dual PCM56 DAC Serial Converter (Hierarchical Pipelined Top-Level)
+// SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
+// Integrates capture, FIFO buffering, oversampling FIR, audio DSP, and TX stages.
 // ==============================================================================
 module i2s_top #(
-    parameter FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
-    parameter INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
-    parameter ENABLE_FIFO= 1, // 1: Enable Async BRAM FIFO for Jitter Reduction
+    parameter int FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
+    parameter int INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
+    parameter int ENABLE_FIFO= 1, // 1: Enable Async BRAM FIFO for Jitter Reduction
 `ifdef ENABLE_OS
-    parameter ENABLE_OS  = 1
+    parameter int ENABLE_OS  = 1
 `else
-    parameter ENABLE_OS  = 0
+    parameter int ENABLE_OS  = 0
 `endif
 ) (
-    input wire mck_i,
-    input wire rst_ni,
+    input  logic mck_i,
+    input  logic rst_ni,
     
     // I2S Input Interface
-    input wire lrck_i,
-    input wire bck_i,
-    input wire data_i,
+    input  logic lrck_i,
+    input  logic bck_i,
+    input  logic data_i,
     
     // Left Channel PCM56 Interface (CH2)
-    output wire bck2_o,
-    output wire le2_o,
-    output wire sdo2_o,
+    output logic bck2_o,
+    output logic le2_o,
+    output logic sdo2_o,
     
     // Right Channel PCM56 Interface (CH3)
-    output wire bck3_o,
-    output wire le3_o,
-    output wire sdo3_o
+    output logic bck3_o,
+    output logic le3_o,
+    output logic sdo3_o
 );
 
-    localparam USE_FIFO = (ENABLE_FIFO != 0);
-    localparam USE_OS   = (ENABLE_OS != 0);
+    localparam logic USE_FIFO = (ENABLE_FIFO != 0);
+    localparam logic USE_OS   = (ENABLE_OS != 0);
 
     // --------------------------------------------------------------------------
     // 1. Reset & Clock Domain Synchronization
     // --------------------------------------------------------------------------
-    wire rst_internal;
-    wire rst_mck;
+    logic rst_internal;
+    logic rst_mck;
     
     reset_sync reset_gen_inst (
         .bck_i(bck_i),
@@ -47,8 +49,8 @@ module i2s_top #(
         .rst_mck(rst_mck)
     );
 
-    wire lrck_sync1;
-    wire data_sync1;
+    logic lrck_sync1;
+    logic data_sync1;
     
     input_sync input_sync_inst (
         .clk_i(bck_i),
@@ -60,16 +62,16 @@ module i2s_top #(
     );
 
     // --------------------------------------------------------------------------
-    // Submodule Interconnect Wires
+    // Submodule Interconnect Logic Signals
     // --------------------------------------------------------------------------
-    wire [23:0] rx_left_data;
-    wire [23:0] rx_right_data;
-    wire        rx_frame_done;
-    wire [5:0]  rx_bit_cnt;
-    wire        rx_lrck_d;
+    logic [23:0] rx_left_data;
+    logic [23:0] rx_right_data;
+    logic        rx_frame_done;
+    logic [5:0]  rx_bit_cnt;
+    logic        rx_lrck_d;
 
-    wire [15:0] dsp_left_data;
-    wire [15:0] dsp_right_data;
+    logic [15:0] dsp_left_data;
+    logic [15:0] dsp_right_data;
 
     // --------------------------------------------------------------------------
     // Module Instantiations
@@ -91,13 +93,13 @@ module i2s_top #(
     );
 
     // 3. Local Timing Generator (Clean Domain)
-    wire       clean_bck;
-    wire       clean_bck_pos_ce;
-    wire       clean_bck_neg_ce;
-    wire [5:0] clean_bit_cnt;
-    wire       clean_lrck;
-    wire       clean_lrck_d;
-    wire       clean_frame_done;
+    logic       clean_bck;
+    logic       clean_bck_pos_ce;
+    logic       clean_bck_neg_ce;
+    logic [5:0] clean_bit_cnt;
+    logic       clean_lrck;
+    logic       clean_lrck_d;
+    logic       clean_frame_done;
 
     timing_gen timing_gen_inst (
         .mck_i(mck_i),
@@ -112,15 +114,22 @@ module i2s_top #(
     );
 
     // 4. Asynchronous BRAM FIFO (Elastic Buffer for Jitter Isolation)
-    wire [47:0] fifo_din = {rx_left_data, rx_right_data};
-    wire [47:0] fifo_dout;
-    wire fifo_empty;
-    wire fifo_full;
-    wire fifo_wr_en = USE_FIFO ? (rx_frame_done && !fifo_full) : 1'b0;
-    wire fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty) : 1'b0;
-    reg  fifo_output_valid = 1'b0;
+    logic [47:0] fifo_din;
+    assign fifo_din = {rx_left_data, rx_right_data};
+    
+    logic [47:0] fifo_dout;
+    logic        fifo_empty;
+    logic        fifo_full;
+    
+    logic        fifo_wr_en;
+    assign fifo_wr_en = USE_FIFO ? (rx_frame_done && !fifo_full) : 1'b0;
+    
+    logic        fifo_rd_en;
+    assign fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty) : 1'b0;
+    
+    logic        fifo_output_valid = 1'b0;
 
-    always @(posedge mck_i or posedge rst_mck) begin
+    always_ff @(posedge mck_i or posedge rst_mck) begin
         if (rst_mck) begin
             fifo_output_valid <= 1'b0;
         end else if (clean_frame_done) begin
@@ -145,22 +154,34 @@ module i2s_top #(
         .empty(fifo_empty)
     );
 
-    wire active_rst   = USE_FIFO ? rst_mck : rst_internal;
-    wire stage_clk    = USE_FIFO ? mck_i : bck_i;
-    wire stage_pos_ce = USE_FIFO ? clean_bck_pos_ce : 1'b1;
-    wire stage_neg_ce = USE_FIFO ? clean_bck_neg_ce : 1'b1;
+    logic        active_rst;
+    logic        stage_clk;
+    logic        stage_pos_ce;
+    logic        stage_neg_ce;
+    
+    assign active_rst   = USE_FIFO ? rst_mck : rst_internal;
+    assign stage_clk    = USE_FIFO ? mck_i : bck_i;
+    assign stage_pos_ce = USE_FIFO ? clean_bck_pos_ce : 1'b1;
+    assign stage_neg_ce = USE_FIFO ? clean_bck_neg_ce : 1'b1;
     
     // Mux timing signals based on ENABLE_FIFO
-    wire        stage_bck      = USE_FIFO ? clean_bck : bck_i;
-    wire        stage_lrck_d   = USE_FIFO ? clean_lrck_d : rx_lrck_d;
-    wire [5:0]  stage_bit_cnt  = USE_FIFO ? clean_bit_cnt : rx_bit_cnt;
-    wire [23:0] stage_left_in  = USE_FIFO ? fifo_dout[47:24] : rx_left_data;
-    wire [23:0] stage_right_in = USE_FIFO ? fifo_dout[23:0]  : rx_right_data;
-    wire        stage_frame_done = USE_FIFO ? (clean_frame_done && fifo_output_valid) : rx_frame_done;
+    logic        stage_bck;
+    logic        stage_lrck_d;
+    logic [5:0]  stage_bit_cnt;
+    logic [23:0] stage_left_in;
+    logic [23:0] stage_right_in;
+    logic        stage_frame_done;
+
+    assign stage_bck        = USE_FIFO ? clean_bck : bck_i;
+    assign stage_lrck_d     = USE_FIFO ? clean_lrck_d : rx_lrck_d;
+    assign stage_bit_cnt    = USE_FIFO ? clean_bit_cnt : rx_bit_cnt;
+    assign stage_left_in    = USE_FIFO ? fifo_dout[47:24] : rx_left_data;
+    assign stage_right_in   = USE_FIFO ? fifo_dout[23:0]  : rx_right_data;
+    assign stage_frame_done = USE_FIFO ? (clean_frame_done && fifo_output_valid) : rx_frame_done;
 
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
-    wire [23:0] os_left_data;
-    wire [23:0] os_right_data;
+    logic [23:0] os_left_data;
+    logic [23:0] os_right_data;
 
     oversampler_fir #(
         .WIDTH(24)
@@ -178,9 +199,13 @@ module i2s_top #(
 
     // DSP Path Multiplexing
     // dsp_update at bit_cnt==1 (Phase1) and bit_cnt==33 (Phase0) for 2x OS
-    wire [23:0] dsp_in_left  = USE_OS ? os_left_data  : stage_left_in;
-    wire [23:0] dsp_in_right = USE_OS ? os_right_data : stage_right_in;
-    wire        dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
+    logic [23:0] dsp_in_left;
+    logic [23:0] dsp_in_right;
+    logic        dsp_update;
+
+    assign dsp_in_left  = USE_OS ? os_left_data  : stage_left_in;
+    assign dsp_in_right = USE_OS ? os_right_data : stage_right_in;
+    assign dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
     audio_dsp #(
@@ -220,9 +245,13 @@ module i2s_top #(
     // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
     // --------------------------------------------------------------------------
 `ifdef SYNTHESIS
-    wire bck_oddr_clk = USE_FIFO ? clean_bck : bck_i;
-    wire oddr_d0 = !INV_BCK;
-    wire oddr_d1 = INV_BCK;
+    logic bck_oddr_clk;
+    logic oddr_d0;
+    logic oddr_d1;
+
+    assign bck_oddr_clk = USE_FIFO ? clean_bck : bck_i;
+    assign oddr_d0 = !INV_BCK;
+    assign oddr_d1 = INV_BCK;
 
     ODDRX1F oddr_bck2 (
         .D0(oddr_d0),

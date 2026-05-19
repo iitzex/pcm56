@@ -1,20 +1,21 @@
 // ==============================================================================
 // Double-Flop Input Synchronizers (Metastability Eradication)
+// SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
 // ==============================================================================
 module input_sync (
-    input  wire clk_i,
-    input  wire rst_i,
-    input  wire lrck_i,
-    input  wire data_i,
+    input  logic clk_i,
+    input  logic rst_i,
+    input  logic lrck_i,
+    input  logic data_i,
     
-    (* async_reg = "true" *) output reg lrck_sync_o,
-    (* async_reg = "true" *) output reg data_sync_o
+    (* async_reg = "true" *) output logic lrck_sync_o,
+    (* async_reg = "true" *) output logic data_sync_o
 );
 
-    (* async_reg = "true" *) reg lrck_meta = 1'b0;
-    (* async_reg = "true" *) reg data_meta = 1'b0;
+    (* async_reg = "true" *) logic lrck_meta = 1'b0;
+    (* async_reg = "true" *) logic data_meta = 1'b0;
 
-    always @(posedge clk_i or posedge rst_i) begin
+    always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
             lrck_meta   <= 1'b0;
             lrck_sync_o <= 1'b0;
