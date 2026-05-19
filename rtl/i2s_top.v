@@ -3,7 +3,12 @@
 // ==============================================================================
 module i2s_top #(
     parameter FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
-    parameter INV_BCK    = 0  // 1: Invert bit clock internally, 0: Normal (default)
+    parameter INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
+`ifdef ENABLE_OS
+    parameter ENABLE_OS  = 1
+`else
+    parameter ENABLE_OS  = 0
+`endif
 ) (
     input wire mck_i,
     input wire rst_i, // Bypassed internally, kept for port compatibility
@@ -96,6 +101,29 @@ module i2s_top #(
         .lrck_d_o(rx_lrck_d)
     );
 
+    // 1.5. 2x Oversampling Module (Stage 0.5 - Parametric 24-bit OS)
+    wire [23:0] os_left_data;
+    wire [23:0] os_right_data;
+
+    oversampler_2x #(
+        .WIDTH(24)
+    ) oversampler_inst (
+        .clk_i(bck_i),
+        .rst_i(rst_internal),
+        .frame_done_i(rx_frame_done),
+        .lrck_d_i(rx_lrck_d),
+        .lrck_left_val((FORMAT_I2S == 1) ? 1'b0 : 1'b1),
+        .left_data_i(rx_left_data),
+        .right_data_i(rx_right_data),
+        .left_data_o(os_left_data),
+        .right_data_o(os_right_data)
+    );
+
+    // DSP Path Multiplexing
+    wire [23:0] dsp_in_left  = (ENABLE_OS == 1) ? os_left_data  : rx_left_data;
+    wire [23:0] dsp_in_right = (ENABLE_OS == 1) ? os_right_data : rx_right_data;
+    wire        dsp_update   = (ENABLE_OS == 1) ? (rx_bit_cnt == 6'd1) : rx_frame_done;
+
     // 2. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
     audio_dsp #(
         .IN_WIDTH(24),
@@ -103,9 +131,9 @@ module i2s_top #(
     ) dsp_inst (
         .clk_i(bck_i),
         .rst_i(rst_internal),
-        .frame_done_i(rx_frame_done),
-        .left_data_i(rx_left_data),
-        .right_data_i(rx_right_data),
+        .dsp_update_i(dsp_update),
+        .left_data_i(dsp_in_left),
+        .right_data_i(dsp_in_right),
         .left_data_o(dsp_left_data),
         .right_data_o(dsp_right_data)
     );
@@ -113,6 +141,7 @@ module i2s_top #(
     // 3. Serial Transmitter Module (Stage 2 - Parametric 16-bit)
     pcm56_transmitter #(
         .FORMAT_I2S(FORMAT_I2S),
+        .ENABLE_OS(ENABLE_OS),
         .WIDTH(16)
     ) transmitter_inst (
         .bck_i(bck_i),

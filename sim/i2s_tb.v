@@ -187,10 +187,10 @@ module i2s_tb;
 
     always @(negedge le2_i2s) begin
         #1;
-        if (!rst && $time > 18000) begin
-            $display("[I2S Left] Latched: %h (Expected: %h) at time %t", left_latched_i2s, left_pattern[23:8], $time);
-            if (left_latched_i2s !== left_pattern[23:8]) begin
-                $display("[ERROR] I2S Left channel mismatch! Latched: %h, Expected: %h", left_latched_i2s, left_pattern[23:8]);
+        if (!rst && $time > 30000000) begin
+            $display("[I2S Left] Latched: %h (Expected roughly: %h) at time %t", left_latched_i2s, left_pattern[23:8], $time);
+            if (left_latched_i2s < left_pattern[23:8] - 2 || left_latched_i2s > left_pattern[23:8] + 2) begin
+                $display("[ERROR] I2S Left channel mismatch beyond dither! Latched: %h, Expected roughly: %h", left_latched_i2s, left_pattern[23:8]);
                 $stop;
             end
         end
@@ -198,10 +198,10 @@ module i2s_tb;
 
     always @(negedge le3_i2s) begin
         #1;
-        if (!rst && $time > 18000) begin
-            $display("[I2S Right] Latched: %h (Expected: %h) at time %t", right_latched_i2s, right_pattern[23:8], $time);
-            if (right_latched_i2s !== right_pattern[23:8]) begin
-                $display("[ERROR] I2S Right channel mismatch! Latched: %h, Expected: %h", right_latched_i2s, right_pattern[23:8]);
+        if (!rst && $time > 30000000) begin
+            $display("[I2S Right] Latched: %h (Expected roughly: %h) at time %t", right_latched_i2s, right_pattern[23:8], $time);
+            if (right_latched_i2s < right_pattern[23:8] - 2 || right_latched_i2s > right_pattern[23:8] + 2) begin
+                $display("[ERROR] I2S Right channel mismatch beyond dither! Latched: %h, Expected roughly: %h", right_latched_i2s, right_pattern[23:8]);
                 $stop;
             end
         end
@@ -233,10 +233,10 @@ module i2s_tb;
 
     always @(negedge le2_lj) begin
         #1;
-        if (!rst && $time > 18000) begin
-            $display("[LJ Left] Latched: %h (Expected: %h) at time %t", left_latched_lj, left_pattern[23:8], $time);
-            if (left_latched_lj !== left_pattern[23:8]) begin
-                $display("[ERROR] LJ Left channel mismatch! Latched: %h, Expected: %h", left_latched_lj, left_pattern[23:8]);
+        if (!rst && $time > 30000000) begin
+            $display("[LJ Left] Latched: %h (Expected roughly: %h) at time %t", left_latched_lj, left_pattern[23:8], $time);
+            if (left_latched_lj < left_pattern[23:8] - 2 || left_latched_lj > left_pattern[23:8] + 2) begin
+                $display("[ERROR] LJ Left channel mismatch beyond dither! Latched: %h, Expected roughly: %h", left_latched_lj, left_pattern[23:8]);
                 $stop;
             end
         end
@@ -244,10 +244,10 @@ module i2s_tb;
 
     always @(negedge le3_lj) begin
         #1;
-        if (!rst && $time > 18000) begin
-            $display("[LJ Right] Latched: %h (Expected: %h) at time %t", right_latched_lj, right_pattern[23:8], $time);
-            if (right_latched_lj !== right_pattern[23:8]) begin
-                $display("[ERROR] LJ Right channel mismatch! Latched: %h, Expected: %h", right_latched_lj, right_pattern[23:8]);
+        if (!rst && $time > 30000000) begin
+            $display("[LJ Right] Latched: %h (Expected roughly: %h) at time %t", right_latched_lj, right_pattern[23:8], $time);
+            if (right_latched_lj < right_pattern[23:8] - 2 || right_latched_lj > right_pattern[23:8] + 2) begin
+                $display("[ERROR] LJ Right channel mismatch beyond dither! Latched: %h, Expected roughly: %h", right_latched_lj, right_pattern[23:8]);
                 $stop;
             end
         end

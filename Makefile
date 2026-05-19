@@ -2,7 +2,7 @@
 # PCM56x2 Project Makefile (Updated for NOS/2x Selection)
 # ==============================================================================
 TARGET  := i2s_top
-RTL_SRC := rtl/i2s_top.v rtl/i2s_receiver.v rtl/audio_dsp.v rtl/pcm56_transmitter.v
+RTL_SRC := rtl/i2s_top.v rtl/i2s_receiver.v rtl/audio_dsp.v rtl/pcm56_transmitter.v rtl/oversampler_2x.v
 LPF     := pinmap.lpf
 LOG_DIR := logs
 BUILD_DIR := build
@@ -28,7 +28,7 @@ all: $(BUILD_DIR)/$(TARGET).bit
 
 $(BUILD_DIR)/$(TARGET).json: $(RTL_SRC)
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
+	$(YOSYS) -DENABLE_OS=1 -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
 
 # ==============================================================================
 # NOS 模式目標：Non-Oversampling
@@ -37,7 +37,7 @@ nos: $(BUILD_DIR)/$(TARGET)_nos.bit
 
 $(BUILD_DIR)/$(TARGET)_nos.json: $(RTL_SRC)
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -D NOS_MODE -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
+	$(YOSYS) -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
 
 $(BUILD_DIR)/$(TARGET)_nos.config: $(BUILD_DIR)/$(TARGET)_nos.json $(LPF)
 	$(NEXTPNR) $(DEVICE) --package $(PACKAGE) --speed $(SPEED) \
@@ -70,7 +70,7 @@ clean:
 
 sim:
 	@mkdir -p $(BUILD_DIR)
-	$(IVERILOG) -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.v
+	$(IVERILOG) -DENABLE_OS=1 -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.v
 	$(VVP) $(BUILD_DIR)/i2s_tb.vvp
 
 .PHONY: all nos flash flash_nos clean sim
