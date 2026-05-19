@@ -12,7 +12,7 @@ module i2s_top #(
 `endif
 ) (
     input wire mck_i,
-    input wire rst_i, // Bypassed internally, kept for port compatibility
+    input wire rst_ni,
     
     // I2S Input Interface
     input wire lrck_i,
@@ -30,12 +30,6 @@ module i2s_top #(
     output wire sdo3_o
 );
 
-    // Prevent optimization warnings for unused inputs
-    wire mck_unused;
-    wire rst_unused;
-    assign mck_unused = (ENABLE_FIFO) ? 1'b0 : mck_i;
-    assign rst_unused = rst_i;
-
     // --------------------------------------------------------------------------
     // 1. Reset & Clock Domain Synchronization
     // --------------------------------------------------------------------------
@@ -45,6 +39,7 @@ module i2s_top #(
     reset_sync reset_gen_inst (
         .bck_i(bck_i),
         .mck_i(mck_i),
+        .rst_ni(rst_ni),
         .rst_internal(rst_internal),
         .rst_mck(rst_mck)
     );
@@ -94,6 +89,8 @@ module i2s_top #(
 
     // 3. Local Timing Generator (Clean Domain)
     wire       clean_bck;
+    wire       clean_bck_pos_ce;
+    wire       clean_bck_neg_ce;
     wire [5:0] clean_bit_cnt;
     wire       clean_lrck;
     wire       clean_lrck_d;
@@ -103,6 +100,8 @@ module i2s_top #(
         .mck_i(mck_i),
         .rst_mck_i(rst_mck),
         .clean_bck_o(clean_bck),
+        .clean_bck_pos_ce_o(clean_bck_pos_ce),
+        .clean_bck_neg_ce_o(clean_bck_neg_ce),
         .clean_bit_cnt_o(clean_bit_cnt),
         .clean_lrck_o(clean_lrck),
         .clean_lrck_d_o(clean_lrck_d),
@@ -126,7 +125,7 @@ module i2s_top #(
         .din(fifo_din),
         .full(), // Let it slip if overrun
         
-        .rd_clk(clean_bck), // Now driven by clean_bck!
+        .rd_clk(mck_i),
         .rd_rst(rst_mck),
         .rd_en(fifo_rd_en),
         .dout(fifo_dout),
@@ -134,6 +133,9 @@ module i2s_top #(
     );
 
     wire active_rst = (ENABLE_FIFO) ? rst_mck : rst_internal;
+    wire stage_clk  = (ENABLE_FIFO) ? mck_i : bck_i;
+    wire stage_pos_ce = (ENABLE_FIFO) ? clean_bck_pos_ce : 1'b1;
+    wire stage_neg_ce = (ENABLE_FIFO) ? clean_bck_neg_ce : 1'b1;
     
     // Mux timing signals based on ENABLE_FIFO
     wire        stage_bck      = (ENABLE_FIFO) ? clean_bck : bck_i;
@@ -143,18 +145,18 @@ module i2s_top #(
     wire [23:0] stage_right_in = (ENABLE_FIFO) ? fifo_dout[23:0]  : rx_right_data;
     wire        stage_frame_done = (ENABLE_FIFO) ? clean_frame_done : rx_frame_done;
 
-    // 5. 2x Oversampling Module (Stage 0.5 - Parametric 24-bit OS)
+    // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
     wire [23:0] os_left_data;
     wire [23:0] os_right_data;
 
-    oversampler_2x #(
+    oversampler_fir #(
         .WIDTH(24)
     ) oversampler_inst (
-        .clk_i(stage_bck),
+        .clk_i(stage_clk),
         .rst_i(active_rst),
+        .clk_en_i(stage_pos_ce),
         .frame_done_i(stage_frame_done),
-        .lrck_d_i(stage_lrck_d),
-        .lrck_left_val((FORMAT_I2S == 1) ? 1'b0 : 1'b1),
+        .bit_cnt_i(stage_bit_cnt),
         .left_data_i(stage_left_in),
         .right_data_i(stage_right_in),
         .left_data_o(os_left_data),
@@ -162,16 +164,17 @@ module i2s_top #(
     );
 
     // DSP Path Multiplexing
+    // dsp_update at bit_cnt==1 (Phase1) and bit_cnt==33 (Phase0) for 2x OS
     wire [23:0] dsp_in_left  = (ENABLE_OS == 1) ? os_left_data  : stage_left_in;
     wire [23:0] dsp_in_right = (ENABLE_OS == 1) ? os_right_data : stage_right_in;
-    wire        dsp_update   = (ENABLE_OS == 1) ? (stage_bit_cnt == 6'd1) : stage_frame_done;
+    wire        dsp_update   = (ENABLE_OS == 1) ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
     audio_dsp #(
         .IN_WIDTH(24),
         .OUT_WIDTH(16)
     ) dsp_inst (
-        .clk_i(stage_bck),
+        .clk_i(stage_clk),
         .rst_i(active_rst),
         .dsp_update_i(dsp_update),
         .left_data_i(dsp_in_left),
@@ -184,10 +187,12 @@ module i2s_top #(
     pcm56_transmitter #(
         .FORMAT_I2S(FORMAT_I2S),
         .ENABLE_OS(ENABLE_OS),
-        .WIDTH(16)
+        .WIDTH(16),
+        .USE_CLOCK_ENABLE(ENABLE_FIFO)
     ) transmitter_inst (
-        .bck_i(stage_bck),
+        .clk_i(stage_clk),
         .rst_i(active_rst),
+        .shift_ce_i(stage_neg_ce),
         .left_data_i(dsp_left_data),
         .right_data_i(dsp_right_data),
         .bit_cnt_i(stage_bit_cnt),
@@ -202,24 +207,31 @@ module i2s_top #(
     // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
     // --------------------------------------------------------------------------
 `ifdef SYNTHESIS
-    wire oddr_d0 = !INV_BCK;
-    wire oddr_d1 = INV_BCK;
+    generate
+        if (ENABLE_FIFO) begin : gen_clean_bck_output
+            assign bck2_o = (INV_BCK == 1) ? ~clean_bck : clean_bck;
+            assign bck3_o = (INV_BCK == 1) ? ~clean_bck : clean_bck;
+        end else begin : gen_passthrough_bck_output
+            wire oddr_d0 = !INV_BCK;
+            wire oddr_d1 = INV_BCK;
 
-    ODDRX1F oddr_bck2 (
-        .D0(oddr_d0),
-        .D1(oddr_d1),
-        .SCLK(stage_bck),
-        .RST(active_rst),
-        .Q(bck2_o)
-    );
+            ODDRX1F oddr_bck2 (
+                .D0(oddr_d0),
+                .D1(oddr_d1),
+                .SCLK(stage_bck),
+                .RST(active_rst),
+                .Q(bck2_o)
+            );
 
-    ODDRX1F oddr_bck3 (
-        .D0(oddr_d0),
-        .D1(oddr_d1),
-        .SCLK(stage_bck),
-        .RST(active_rst),
-        .Q(bck3_o)
-    );
+            ODDRX1F oddr_bck3 (
+                .D0(oddr_d0),
+                .D1(oddr_d1),
+                .SCLK(stage_bck),
+                .RST(active_rst),
+                .Q(bck3_o)
+            );
+        end
+    endgenerate
 `else
     // Behavioral Model for local iverilog testbench compatibility
     assign bck2_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;

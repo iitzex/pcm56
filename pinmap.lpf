@@ -10,8 +10,8 @@ LOCATE COMP "mck_i" SITE "P5";
 IOBUF  PORT "mck_i" PULLMODE=NONE IO_TYPE=LVCMOS33;
 FREQUENCY PORT "mck_i" 25 MHZ;
 
-LOCATE COMP "rst_i" SITE "R7";
-IOBUF  PORT "rst_i" IO_TYPE=LVCMOS33 PULLMODE=DOWN;
+LOCATE COMP "rst_ni" SITE "R7";
+IOBUF  PORT "rst_ni" IO_TYPE=LVCMOS33 PULLMODE=UP;
 
 # ==============================================================================
 # I2S Input (from Receiver)
@@ -26,6 +26,14 @@ FREQUENCY PORT "bck_i" 12.0 MHZ;
 LOCATE COMP "data_i" SITE "N6";
 IOBUF  PORT "data_i" IO_TYPE=LVCMOS33 PULLMODE=NONE;
 
+# ==============================================================================
+# Timing Exceptions
+# ==============================================================================
+# bck_i is the incoming I2S source domain; mck_i is the local DAC domain.
+# CDC is intentionally limited to synchronizer chains and the Gray-pointer FIFO.
+BLOCK ASYNCPATHS;
+BLOCK RESETPATHS;
+
 
 # ==============================================================================
 # DAC Outputs (PCM56 Serial Interface)
@@ -38,10 +46,10 @@ LOCATE COMP "bck2_o" SITE "F15";
 IOBUF  PORT "bck2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "le2_o"  SITE "G15";
-IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
+IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "sdo2_o" SITE "G16";
-IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
+IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 # ------------------------------------------------------------------------------
 # CH3 - Right Channel (J8 Header)
@@ -50,7 +58,7 @@ LOCATE COMP "bck3_o" SITE "B16";
 IOBUF  PORT "bck3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "le3_o"  SITE "C16";
-IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
+IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
 
 LOCATE COMP "sdo3_o" SITE "D16";
-IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW IOB=TRUE;
+IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;

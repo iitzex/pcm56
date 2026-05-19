@@ -7,12 +7,12 @@ module input_sync (
     input  wire lrck_i,
     input  wire data_i,
     
-    output reg  lrck_sync_o,
-    output reg  data_sync_o
+    (* async_reg = "true" *) output reg lrck_sync_o,
+    (* async_reg = "true" *) output reg data_sync_o
 );
 
-    reg lrck_sync0 = 1'b0;
-    reg data_sync0 = 1'b0;
+    (* async_reg = "true" *) reg lrck_sync0 = 1'b0;
+    (* async_reg = "true" *) reg data_sync0 = 1'b0;
 
     always @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin

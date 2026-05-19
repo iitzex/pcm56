@@ -3,7 +3,7 @@
 module i2s_tb;
 
     reg mck;
-    reg rst;
+    reg rst_n;
     reg bck;
 
     // --------------------------------------------------------------------------
@@ -29,7 +29,7 @@ module i2s_tb;
     // 1. I2S Receiver (FORMAT_I2S = 1)
     i2s_top #(.FORMAT_I2S(1)) uut_i2s (
         .mck_i(mck),
-        .rst_i(rst),
+        .rst_ni(rst_n),
         .lrck_i(lrck_i2s),
         .bck_i(bck),
         .data_i(data_i2s),
@@ -44,7 +44,7 @@ module i2s_tb;
     // 2. Left-Justified Receiver (FORMAT_I2S = 0)
     i2s_top #(.FORMAT_I2S(0)) uut_lj (
         .mck_i(mck),
-        .rst_i(rst),
+        .rst_ni(rst_n),
         .lrck_i(lrck_lj),
         .bck_i(bck),
         .data_i(data_lj),
@@ -68,8 +68,28 @@ module i2s_tb;
     // --------------------------------------------------------------------------
     // Pattern Definitions
     // --------------------------------------------------------------------------
+    localparam time CHECK_START_TIME = 165000;
+    localparam integer DITHER_TOLERANCE = 2;
+
     reg [23:0] left_pattern  = 24'hA5A5F0; // First 16-bit: A5A5 (F0 is truncated)
     reg [23:0] right_pattern = 24'h5A5A3C; // First 16-bit: 5A5A (3C is truncated)
+
+    task automatic check_sample(
+        input string name,
+        input [15:0] actual,
+        input [15:0] expected
+    );
+        integer diff;
+        begin
+            diff = $signed(actual) - $signed(expected);
+            if (diff < 0) diff = -diff;
+
+            $display("[%s] Latched: %h (Expected roughly: %h) at time %t", name, actual, expected, $time);
+            if (diff > DITHER_TOLERANCE) begin
+                $fatal(1, "[ERROR] %s mismatch beyond dither! Latched: %h, Expected roughly: %h", name, actual, expected);
+            end
+        end
+    endtask
 
     // --------------------------------------------------------------------------
     // Transmit Tasks
@@ -108,12 +128,12 @@ module i2s_tb;
     // --------------------------------------------------------------------------
     // Stimulus Generation Processes
     // --------------------------------------------------------------------------
-    // Common Reset
+    // Common active-low reset
     initial begin
-        rst = 1'b1;
+        rst_n = 1'b0;
         #200;
         @(posedge bck);
-        rst = 1'b0;
+        rst_n = 1'b1;
     end
 
     // I2S Stimulus Loop
@@ -122,7 +142,7 @@ module i2s_tb;
         data_i2s = 1'b0;
         #1200; // Let POR release and settle
 
-        repeat (5) begin
+        repeat (30) begin
             // Left Channel (lrck_i2s = 0)
             @(negedge bck);
             lrck_i2s = 1'b0;
@@ -142,7 +162,7 @@ module i2s_tb;
         data_lj = 1'b0;
         #1200;
 
-        repeat (5) begin
+        repeat (30) begin
             // Left Channel (lrck_lj = 1)
             @(negedge bck);
             lrck_lj = 1'b1;
@@ -165,92 +185,72 @@ module i2s_tb;
     reg [15:0] left_shift_i2s = 16'd0, right_shift_i2s = 16'd0;
     reg [15:0] left_latched_i2s = 16'd0, right_latched_i2s = 16'd0;
 
-    always @(posedge bck2_i2s or posedge rst) begin
-        if (rst) left_shift_i2s <= 16'd0;
+    always @(posedge bck2_i2s or negedge rst_n) begin
+        if (!rst_n) left_shift_i2s <= 16'd0;
         else     left_shift_i2s <= {left_shift_i2s[14:0], sdo2_i2s};
     end
 
-    always @(posedge bck3_i2s or posedge rst) begin
-        if (rst) right_shift_i2s <= 16'd0;
+    always @(posedge bck3_i2s or negedge rst_n) begin
+        if (!rst_n) right_shift_i2s <= 16'd0;
         else     right_shift_i2s <= {right_shift_i2s[14:0], sdo3_i2s};
     end
 
-    always @(negedge le2_i2s or posedge rst) begin
-        if (rst) left_latched_i2s <= 16'd0;
+    always @(negedge le2_i2s or negedge rst_n) begin
+        if (!rst_n) left_latched_i2s <= 16'd0;
         else if ($time > 18000) left_latched_i2s <= left_shift_i2s;
     end
 
-    always @(negedge le3_i2s or posedge rst) begin
-        if (rst) right_latched_i2s <= 16'd0;
+    always @(negedge le3_i2s or negedge rst_n) begin
+        if (!rst_n) right_latched_i2s <= 16'd0;
         else if ($time > 18000) right_latched_i2s <= right_shift_i2s;
     end
 
     always @(negedge le2_i2s) begin
         #1;
-        if (!rst && $time > 30000000) begin
-            $display("[I2S Left] Latched: %h (Expected roughly: %h) at time %t", left_latched_i2s, left_pattern[23:8], $time);
-            if (left_latched_i2s < left_pattern[23:8] - 2 || left_latched_i2s > left_pattern[23:8] + 2) begin
-                $display("[ERROR] I2S Left channel mismatch beyond dither! Latched: %h, Expected roughly: %h", left_latched_i2s, left_pattern[23:8]);
-                $stop;
-            end
-        end
+        if (rst_n && $time > CHECK_START_TIME)
+            check_sample("I2S Left", left_latched_i2s, left_pattern[23:8]);
     end
 
     always @(negedge le3_i2s) begin
         #1;
-        if (!rst && $time > 30000000) begin
-            $display("[I2S Right] Latched: %h (Expected roughly: %h) at time %t", right_latched_i2s, right_pattern[23:8], $time);
-            if (right_latched_i2s < right_pattern[23:8] - 2 || right_latched_i2s > right_pattern[23:8] + 2) begin
-                $display("[ERROR] I2S Right channel mismatch beyond dither! Latched: %h, Expected roughly: %h", right_latched_i2s, right_pattern[23:8]);
-                $stop;
-            end
-        end
+        if (rst_n && $time > CHECK_START_TIME)
+            check_sample("I2S Right", right_latched_i2s, right_pattern[23:8]);
     end
 
     // 2. Left-Justified Checkers
     reg [15:0] left_shift_lj = 16'd0, right_shift_lj = 16'd0;
     reg [15:0] left_latched_lj = 16'd0, right_latched_lj = 16'd0;
 
-    always @(posedge bck2_lj or posedge rst) begin
-        if (rst) left_shift_lj <= 16'd0;
+    always @(posedge bck2_lj or negedge rst_n) begin
+        if (!rst_n) left_shift_lj <= 16'd0;
         else     left_shift_lj <= {left_shift_lj[14:0], sdo2_lj};
     end
 
-    always @(posedge bck3_lj or posedge rst) begin
-        if (rst) right_shift_lj <= 16'd0;
+    always @(posedge bck3_lj or negedge rst_n) begin
+        if (!rst_n) right_shift_lj <= 16'd0;
         else     right_shift_lj <= {right_shift_lj[14:0], sdo3_lj};
     end
 
-    always @(negedge le2_lj or posedge rst) begin
-        if (rst) left_latched_lj <= 16'd0;
+    always @(negedge le2_lj or negedge rst_n) begin
+        if (!rst_n) left_latched_lj <= 16'd0;
         else if ($time > 18000) left_latched_lj <= left_shift_lj;
     end
 
-    always @(negedge le3_lj or posedge rst) begin
-        if (rst) right_latched_lj <= 16'd0;
+    always @(negedge le3_lj or negedge rst_n) begin
+        if (!rst_n) right_latched_lj <= 16'd0;
         else if ($time > 18000) right_latched_lj <= right_shift_lj;
     end
 
     always @(negedge le2_lj) begin
         #1;
-        if (!rst && $time > 30000000) begin
-            $display("[LJ Left] Latched: %h (Expected roughly: %h) at time %t", left_latched_lj, left_pattern[23:8], $time);
-            if (left_latched_lj < left_pattern[23:8] - 2 || left_latched_lj > left_pattern[23:8] + 2) begin
-                $display("[ERROR] LJ Left channel mismatch beyond dither! Latched: %h, Expected roughly: %h", left_latched_lj, left_pattern[23:8]);
-                $stop;
-            end
-        end
+        if (rst_n && $time > CHECK_START_TIME)
+            check_sample("LJ Left", left_latched_lj, left_pattern[23:8]);
     end
 
     always @(negedge le3_lj) begin
         #1;
-        if (!rst && $time > 30000000) begin
-            $display("[LJ Right] Latched: %h (Expected roughly: %h) at time %t", right_latched_lj, right_pattern[23:8], $time);
-            if (right_latched_lj < right_pattern[23:8] - 2 || right_latched_lj > right_pattern[23:8] + 2) begin
-                $display("[ERROR] LJ Right channel mismatch beyond dither! Latched: %h, Expected roughly: %h", right_latched_lj, right_pattern[23:8]);
-                $stop;
-            end
-        end
+        if (rst_n && $time > CHECK_START_TIME)
+            check_sample("LJ Right", right_latched_lj, right_pattern[23:8]);
     end
 
     // --------------------------------------------------------------------------

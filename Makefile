@@ -1,8 +1,8 @@
 # ==============================================================================
-# PCM56x2 Project Makefile (Updated for NOS/2x Selection)
+# PCM56x2 Project Makefile (SystemVerilog Edition)
 # ==============================================================================
 TARGET  := i2s_top
-RTL_SRC := rtl/i2s_top.v rtl/i2s_receiver.v rtl/audio_dsp.v rtl/pcm56_transmitter.v rtl/oversampler_2x.v rtl/async_fifo.v rtl/reset_sync.v rtl/input_sync.v rtl/timing_gen.v
+RTL_SRC := rtl/i2s_top.sv rtl/i2s_receiver.sv rtl/audio_dsp.sv rtl/pcm56_transmitter.sv rtl/oversampler_fir.sv rtl/async_fifo.sv rtl/reset_sync.sv rtl/input_sync.sv rtl/timing_gen.sv
 LPF     := pinmap.lpf
 LOG_DIR := logs
 BUILD_DIR := build
@@ -29,7 +29,7 @@ all: $(BUILD_DIR)/$(TARGET).bit
 
 $(BUILD_DIR)/$(TARGET).json: $(RTL_SRC)
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC); synth_ecp5 -top $(TARGET) -json $@"
 
 # ==============================================================================
 # NOS 模式目標：Non-Oversampling
@@ -38,7 +38,7 @@ nos: $(BUILD_DIR)/$(TARGET)_nos.bit
 
 $(BUILD_DIR)/$(TARGET)_nos.json: $(RTL_SRC)
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -DENABLE_FIFO=1 -p "synth_ecp5 -top $(TARGET) -json $@" $(RTL_SRC)
+	$(YOSYS) -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC); synth_ecp5 -top $(TARGET) -json $@"
 
 $(BUILD_DIR)/$(TARGET)_nos.config: $(BUILD_DIR)/$(TARGET)_nos.json $(LPF)
 	$(NEXTPNR) $(DEVICE) --package $(PACKAGE) --speed $(SPEED) \
@@ -71,7 +71,7 @@ clean:
 
 sim:
 	@mkdir -p $(BUILD_DIR)
-	$(IVERILOG) -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.v
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.sv
 	$(VVP) $(BUILD_DIR)/i2s_tb.vvp
 
 .PHONY: all nos flash flash_nos clean sim

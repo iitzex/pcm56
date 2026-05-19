@@ -30,10 +30,16 @@ module audio_dsp #(
         end
     end
 
-    // TPDF Noise: sum of two independent RPDF uniform variables
+    // TPDF Noise: difference of two independent RPDF variables, centered at zero.
     localparam TRUNC_BITS = IN_WIDTH - OUT_WIDTH;
-    wire [TRUNC_BITS:0] dither_l = lfsr_l[TRUNC_BITS-1 : 0] + lfsr_l[TRUNC_BITS*2-1 : TRUNC_BITS];
-    wire [TRUNC_BITS:0] dither_r = lfsr_r[TRUNC_BITS-1 : 0] + lfsr_r[TRUNC_BITS*2-1 : TRUNC_BITS];
+    wire signed [TRUNC_BITS:0] dither_l =
+        $signed({1'b0, lfsr_l[TRUNC_BITS-1 : 0]}) -
+        $signed({1'b0, lfsr_l[TRUNC_BITS*2-1 : TRUNC_BITS]});
+    wire signed [TRUNC_BITS:0] dither_r =
+        $signed({1'b0, lfsr_r[TRUNC_BITS-1 : 0]}) -
+        $signed({1'b0, lfsr_r[TRUNC_BITS*2-1 : TRUNC_BITS]});
+    wire signed [IN_WIDTH:0] dither_l_ext = {{(IN_WIDTH-TRUNC_BITS){dither_l[TRUNC_BITS]}}, dither_l};
+    wire signed [IN_WIDTH:0] dither_r_ext = {{(IN_WIDTH-TRUNC_BITS){dither_r[TRUNC_BITS]}}, dither_r};
 
     // Pipeline Stage Register Definitions
     reg [IN_WIDTH-1:0]         left_stage0 = 0;
@@ -45,9 +51,9 @@ module audio_dsp #(
     wire signed [IN_WIDTH:0] MAX_VAL = (1 << (IN_WIDTH-1)) - 1;
     wire signed [IN_WIDTH:0] MIN_VAL = -(1 << (IN_WIDTH-1));
 
-    // Pad dither to correct width and do signed addition
-    wire signed [IN_WIDTH:0] sum_l = $signed({left_stage0[IN_WIDTH-1], left_stage0}) + $signed({ {(IN_WIDTH-TRUNC_BITS){1'b0}}, dither_l });
-    wire signed [IN_WIDTH:0] sum_r = $signed({right_stage0[IN_WIDTH-1], right_stage0}) + $signed({ {(IN_WIDTH-TRUNC_BITS){1'b0}}, dither_r });
+    // Sign-extend dither to sample width and do signed addition.
+    wire signed [IN_WIDTH:0] sum_l = $signed({left_stage0[IN_WIDTH-1], left_stage0}) + dither_l_ext;
+    wire signed [IN_WIDTH:0] sum_r = $signed({right_stage0[IN_WIDTH-1], right_stage0}) + dither_r_ext;
 
     wire [IN_WIDTH-1:0] sat_l = (sum_l > MAX_VAL) ? MAX_VAL[IN_WIDTH-1:0] :
                                 (sum_l < MIN_VAL) ? MIN_VAL[IN_WIDTH-1:0] : sum_l[IN_WIDTH-1:0];

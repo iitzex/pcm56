@@ -34,8 +34,10 @@ module async_fifo #(
     reg [ADDR_WIDTH:0] rd_ptr_gray = 0;
 
     // Synchronizers
-    reg [ADDR_WIDTH:0] wr_ptr_gray_sync1 = 0, wr_ptr_gray_sync2 = 0;
-    reg [ADDR_WIDTH:0] rd_ptr_gray_sync1 = 0, rd_ptr_gray_sync2 = 0;
+    (* async_reg = "true" *) reg [ADDR_WIDTH:0] wr_ptr_gray_sync1 = 0;
+    (* async_reg = "true" *) reg [ADDR_WIDTH:0] wr_ptr_gray_sync2 = 0;
+    (* async_reg = "true" *) reg [ADDR_WIDTH:0] rd_ptr_gray_sync1 = 0;
+    (* async_reg = "true" *) reg [ADDR_WIDTH:0] rd_ptr_gray_sync2 = 0;
 
     // Data output register
     reg [DATA_WIDTH-1:0] dout_reg = 0;
