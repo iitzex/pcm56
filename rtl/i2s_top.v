@@ -1,0 +1,141 @@
+// ==============================================================================
+// I2S to Dual PCM56 DAC Serial Converter (Hierarchical Pipelined Top-Level)
+// ==============================================================================
+module i2s_top #(
+    parameter FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
+    parameter INV_BCK    = 0  // 1: Invert bit clock internally, 0: Normal (default)
+) (
+    input wire mck_i,
+    input wire rst_i, // Bypassed internally, kept for port compatibility
+    
+    // I2S Input Interface
+    input wire lrck_i,
+    input wire bck_i,
+    input wire data_i,
+    
+    // Left Channel PCM56 Interface (CH2)
+    output wire bck2_o,
+    output wire le2_o,
+    output wire sdo2_o,
+    
+    // Right Channel PCM56 Interface (CH3)
+    output wire bck3_o,
+    output wire le3_o,
+    output wire sdo3_o
+);
+
+    // Prevent optimization warnings for unused inputs
+    wire mck_unused;
+    wire rst_unused;
+    assign mck_unused = mck_i;
+    assign rst_unused = rst_i;
+
+    // --------------------------------------------------------------------------
+    // Clock Inversion Option
+    // --------------------------------------------------------------------------
+    wire bck_w = (INV_BCK == 1) ? ~bck_i : bck_i;
+
+    // --------------------------------------------------------------------------
+    // Robust Internal Power-On Reset (POR) Generator
+    // --------------------------------------------------------------------------
+    reg [1:0] por_counter = 2'd0;
+    reg rst_internal = 1'b1;
+
+    always @(posedge bck_w) begin
+        if (por_counter < 2'd3) begin
+            por_counter  <= por_counter + 2'd1;
+            rst_internal <= 1'b1;
+        end else begin
+            rst_internal <= 1'b0;
+        end
+    end
+
+    // --------------------------------------------------------------------------
+    // Double-Flop Input Synchronizers (Metastability Eradication)
+    // --------------------------------------------------------------------------
+    reg lrck_sync0 = 1'b0, lrck_sync1 = 1'b0;
+    reg data_sync0 = 1'b0, data_sync1 = 1'b0;
+
+    always @(posedge bck_w or posedge rst_internal) begin
+        if (rst_internal) begin
+            lrck_sync0 <= 1'b0;
+            lrck_sync1 <= 1'b0;
+            data_sync0 <= 1'b0;
+            data_sync1 <= 1'b0;
+        end else begin
+            lrck_sync0 <= lrck_i;
+            lrck_sync1 <= lrck_sync0;
+            data_sync0 <= data_i;
+            data_sync1 <= data_sync0;
+        end
+    end
+
+    // --------------------------------------------------------------------------
+    // Submodule Interconnect Wires
+    // --------------------------------------------------------------------------
+    wire [23:0] rx_left_data;
+    wire [23:0] rx_right_data;
+    wire        rx_frame_done;
+    wire [5:0]  rx_bit_cnt;
+    wire        rx_lrck_d;
+
+    wire [15:0] dsp_left_data;
+    wire [15:0] dsp_right_data;
+
+    // --------------------------------------------------------------------------
+    // Module Instantiations
+    // --------------------------------------------------------------------------
+    // 1. Audio Capture Module (Stage 0 - Parametric 24-bit Capture)
+    i2s_receiver #(
+        .FORMAT_I2S(FORMAT_I2S),
+        .WIDTH(24)
+    ) receiver_inst (
+        .bck_i(bck_w),
+        .rst_i(rst_internal),
+        .lrck_i(lrck_sync1),
+        .data_i(data_sync1),
+        .left_data_o(rx_left_data),
+        .right_data_o(rx_right_data),
+        .frame_done_o(rx_frame_done),
+        .bit_cnt_o(rx_bit_cnt),
+        .lrck_d_o(rx_lrck_d)
+    );
+
+    // 2. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
+    audio_dsp #(
+        .IN_WIDTH(24),
+        .OUT_WIDTH(16)
+    ) dsp_inst (
+        .clk_i(bck_w),
+        .rst_i(rst_internal),
+        .frame_done_i(rx_frame_done),
+        .left_data_i(rx_left_data),
+        .right_data_i(rx_right_data),
+        .left_data_o(dsp_left_data),
+        .right_data_o(dsp_right_data)
+    );
+
+    // 3. Serial Transmitter Module (Stage 2 - Parametric 16-bit)
+    pcm56_transmitter #(
+        .FORMAT_I2S(FORMAT_I2S),
+        .WIDTH(16)
+    ) transmitter_inst (
+        .bck_i(bck_w),
+        .rst_i(rst_internal),
+        .left_data_i(dsp_left_data),
+        .right_data_i(dsp_right_data),
+        .bit_cnt_i(rx_bit_cnt),
+        .lrck_d_i(rx_lrck_d),
+        .sdo2_o(sdo2_o),
+        .le2_o(le2_o),
+        .sdo3_o(sdo3_o),
+        .le3_o(le3_o)
+    );
+
+    // --------------------------------------------------------------------------
+    // Continuous Bit Clock Outputs (No Gating, Highly Stable)
+    // --------------------------------------------------------------------------
+    assign bck2_o = bck_w;
+    assign bck3_o = bck_w;
+
+endmodule

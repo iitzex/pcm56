@@ -1,0 +1,10 @@
+*.svf
+*.bit
+*.config
+*.json
+*.ys
+*bom
+*.out
+*.log
+*.vcd
+abc.history
