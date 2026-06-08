@@ -41,9 +41,11 @@ module i2s_top #(
     logic rst_internal;
     logic rst_mck;
     
+    logic mck_buf;  // DCCA-buffered MCK (declared early for port connections)
+    
     reset_sync reset_gen_inst (
         .bck_i(bck_i),
-        .mck_i(mck_i),
+        .mck_i(mck_buf),
         .rst_ni(rst_ni),
         .rst_internal(rst_internal),
         .rst_mck(rst_mck)
@@ -102,7 +104,7 @@ module i2s_top #(
     logic       clean_frame_done;
 
     timing_gen timing_gen_inst (
-        .mck_i(mck_i),
+        .mck_i(mck_buf),
         .rst_mck_i(rst_mck),
         .clean_bck_o(clean_bck),
         .clean_bck_pos_ce_o(clean_bck_pos_ce),
@@ -112,6 +114,36 @@ module i2s_top #(
         .clean_lrck_d_o(clean_lrck_d),
         .clean_frame_done_o(clean_frame_done)
     );
+
+    // --------------------------------------------------------------------------
+    // Low-Jitter MCK Global Clock Buffer (DCCA)
+    // --------------------------------------------------------------------------
+`ifdef SYNTHESIS
+    DCCA dcca_mck (
+        .CLKI(mck_i),
+        .CE(1'b1),
+        .CLKO(mck_buf)
+    );
+`else
+    assign mck_buf = mck_i;
+`endif
+
+    // --------------------------------------------------------------------------
+    // Gated FIR Clock — MAC compute shifted away from BCK output edges
+    // DCCA CE = stage_pos_ce delayed by 1 MCK → FIR computes between BCK edges
+    // --------------------------------------------------------------------------
+    logic fir_clk;
+`ifdef SYNTHESIS
+    logic stage_pos_ce_q;
+    always_ff @(posedge mck_buf) stage_pos_ce_q <= clean_bck_pos_ce;
+    DCCA dcca_fir (
+        .CLKI(mck_buf),
+        .CE(stage_pos_ce_q),
+        .CLKO(fir_clk)
+    );
+`else
+    assign fir_clk = mck_buf;
+`endif
 
     // 4. Asynchronous BRAM FIFO (Elastic Buffer for Jitter Isolation)
     logic [47:0] fifo_din;
@@ -129,7 +161,7 @@ module i2s_top #(
     
     logic        fifo_output_valid = 1'b0;
 
-    always_ff @(posedge mck_i or posedge rst_mck) begin
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
         if (rst_mck) begin
             fifo_output_valid <= 1'b0;
         end else if (clean_frame_done) begin
@@ -147,7 +179,7 @@ module i2s_top #(
         .din(fifo_din),
         .full(fifo_full),
         
-        .rd_clk(mck_i),
+        .rd_clk(mck_buf),
         .rd_rst(rst_mck),
         .rd_en(fifo_rd_en),
         .dout(fifo_dout),
@@ -164,11 +196,12 @@ module i2s_top #(
     logic [23:0] stage_left_in;
     logic [23:0] stage_right_in;
     logic        stage_frame_done;
+    logic        stage_frame_done_fir;
 
     generate
         if (ENABLE_FIFO) begin : gen_fifo_mode
             assign active_rst       = rst_mck;
-            assign stage_clk        = mck_i;
+            assign stage_clk        = mck_buf;
             assign stage_pos_ce     = clean_bck_pos_ce;
             assign stage_neg_ce     = clean_bck_neg_ce;
             assign stage_bck        = clean_bck;
@@ -177,6 +210,12 @@ module i2s_top #(
             assign stage_left_in    = fifo_dout[47:24];
             assign stage_right_in   = fifo_dout[23:0];
             assign stage_frame_done = clean_frame_done && fifo_output_valid;
+
+            // Registered frame_done extends 1-cycle pulse for FIR gated clock
+            always_ff @(posedge mck_buf or posedge rst_mck) begin
+                if (rst_mck) stage_frame_done_fir <= 1'b0;
+                else if (clean_bck_pos_ce) stage_frame_done_fir <= stage_frame_done;
+            end
         end else begin : gen_nofifo_mode
             assign active_rst       = rst_internal;
             assign stage_clk        = bck_i;
@@ -188,20 +227,23 @@ module i2s_top #(
             assign stage_left_in    = rx_left_data;
             assign stage_right_in   = rx_right_data;
             assign stage_frame_done = rx_frame_done;
+            assign stage_frame_done_fir = rx_frame_done;
         end
     endgenerate
 
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
+    // Runs on gated fir_clk — MAC compute shifted away from BCK output edges
+    // clk_en_i=1 since the clock itself only fires when FIR should compute
     logic [23:0] os_left_data;
     logic [23:0] os_right_data;
 
     oversampler_fir #(
         .WIDTH(24)
     ) oversampler_inst (
-        .clk_i(stage_clk),
+        .clk_i(fir_clk),
         .rst_i(active_rst),
-        .clk_en_i(stage_pos_ce),
-        .frame_done_i(stage_frame_done),
+        .clk_en_i(1'b1),
+        .frame_done_i(stage_frame_done_fir),
         .bit_cnt_i(stage_bit_cnt),
         .left_data_i(stage_left_in),
         .right_data_i(stage_right_in),
