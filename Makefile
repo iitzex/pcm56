@@ -20,7 +20,7 @@ NEXTPNR := nextpnr-ecp5
 ECPPACK := ecppack
 IVERILOG:= iverilog
 VVP     := vvp
-OFL     := openFPGALoader -c dirtyJtag
+OFL     := openFPGALoader -c dirtyJtag --freq 8000000
 
 # ==============================================================================
 # 預設目標：2x Oversampling 模式
@@ -66,6 +66,12 @@ flash: $(BUILD_DIR)/$(TARGET).bit
 flash_nos: $(BUILD_DIR)/$(TARGET)_nos.bit
 	$(OFL) -r -f $(BUILD_DIR)/$(TARGET)_nos.bit
 
+load: $(BUILD_DIR)/$(TARGET).bit
+	$(OFL) -m $<
+
+load_nos: $(BUILD_DIR)/$(TARGET)_nos.bit
+	$(OFL) -m $<
+
 clean:
 	rm -rf $(BUILD_DIR) $(LOG_DIR) sim/output
 
@@ -74,4 +80,13 @@ sim:
 	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.sv
 	$(VVP) $(BUILD_DIR)/i2s_tb.vvp
 
-.PHONY: all nos flash flash_nos clean sim
+.PHONY: all nos flash flash_nos load load_nos clean sim probe probe_flash reset ofl_info list_all
+
+# ==============================================================================
+# 偵測與測試 (openFPGALoader)
+# ==============================================================================
+# 基礎偵測
+probe:
+	$(OFL) --detect
+	$(OFL) --detect -f
+	$(OFL) --scan-usb

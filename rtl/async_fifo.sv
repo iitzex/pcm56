@@ -1,11 +1,14 @@
 // ==============================================================================
 // Asynchronous FIFO (Elastic Buffer for Jitter Reduction)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
-// Optimized for ECP5 DP16KD BRAM Block inference.
+// Optimized for ECP5 DP16KD BRAM Block inference with output pipelining
+// and programmable watermark flags for metastability margin.
 // ==============================================================================
 module async_fifo #(
-    parameter int DATA_WIDTH = 48,
-    parameter int ADDR_WIDTH = 10 // 1024 depth
+    parameter int DATA_WIDTH         = 48,
+    parameter int ADDR_WIDTH         = 10, // 1024 depth
+    parameter int ALMOST_EMPTY_THRESH = 3, // Assert aempty when fill <= this
+    parameter int ALMOST_FULL_THRESH  = 8  // Assert afull when space <= this
 ) (
     // Write Domain (Dirty I2S Clock)
     input  logic                  wr_clk,
@@ -13,19 +16,21 @@ module async_fifo #(
     input  logic                  wr_en,
     input  logic [DATA_WIDTH-1:0] din,
     output logic                  full,
+    output logic                  almost_full,
 
     // Read Domain (Clean Master Clock)
     input  logic                  rd_clk,
     input  logic                  rd_rst,
     input  logic                  rd_en,
     output logic [DATA_WIDTH-1:0] dout,
-    output logic                  empty
+    output logic                  empty,
+    output logic                  almost_empty
 );
 
     localparam int DEPTH = 1 << ADDR_WIDTH;
 
-    // Memory Array (Inferred as DP16KD BRAM in ECP5)
-    logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
+    // Memory Array (Forced to DP16KD BRAM in ECP5)
+    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
 
     // Pointers
     logic [ADDR_WIDTH:0] wr_ptr = '0;
@@ -54,6 +59,39 @@ module async_fifo #(
     // Empty and Full Flag Logic (Gray code comparisons)
     assign empty = (rd_ptr_gray == wr_ptr_gray_sync2);
     assign full  = (wr_ptr_gray == {~rd_ptr_gray_sync2[ADDR_WIDTH:ADDR_WIDTH-1], rd_ptr_gray_sync2[ADDR_WIDTH-2:0]});
+
+    // --------------------------------------------------------------------------
+    // Gray-to-Binary conversion (unrolled via generate)
+    // --------------------------------------------------------------------------
+    wire [ADDR_WIDTH:0] rd_wr_ptr_bin;
+    wire [ADDR_WIDTH:0] rd_rd_ptr_bin;
+    wire [ADDR_WIDTH:0] wr_rd_ptr_bin;
+    wire [ADDR_WIDTH:0] wr_wr_ptr_bin;
+
+    genvar gi;
+    generate
+        for (gi = 0; gi <= ADDR_WIDTH; gi++) begin : g_gray2bin
+            if (gi == ADDR_WIDTH) begin
+                assign rd_wr_ptr_bin[gi] = wr_ptr_gray_sync2[gi];
+                assign rd_rd_ptr_bin[gi] = rd_ptr_gray[gi];
+                assign wr_rd_ptr_bin[gi] = rd_ptr_gray_sync2[gi];
+                assign wr_wr_ptr_bin[gi] = wr_ptr_gray[gi];
+            end else begin
+                assign rd_wr_ptr_bin[gi] = rd_wr_ptr_bin[gi+1] ^ wr_ptr_gray_sync2[gi];
+                assign rd_rd_ptr_bin[gi] = rd_rd_ptr_bin[gi+1] ^ rd_ptr_gray[gi];
+                assign wr_rd_ptr_bin[gi] = wr_rd_ptr_bin[gi+1] ^ rd_ptr_gray_sync2[gi];
+                assign wr_wr_ptr_bin[gi] = wr_wr_ptr_bin[gi+1] ^ wr_ptr_gray[gi];
+            end
+        end
+    endgenerate
+
+    // Read-Domain Watermark: almost_empty when fill <= threshold
+    wire [ADDR_WIDTH:0] rd_fill = rd_wr_ptr_bin - rd_rd_ptr_bin;
+    assign almost_empty = (rd_fill <= ALMOST_EMPTY_THRESH);
+
+    // Write-Domain Watermark: almost_full when space <= threshold
+    wire [ADDR_WIDTH:0] wr_fill = wr_wr_ptr_bin - wr_rd_ptr_bin;
+    assign almost_full = (wr_fill >= DEPTH - ALMOST_FULL_THRESH);
 
     // --------------------------------------------------------------------------
     // Write Pointer Logic (Write Domain)

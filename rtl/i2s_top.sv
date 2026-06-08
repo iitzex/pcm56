@@ -158,13 +158,6 @@ module i2s_top #(
     logic        stage_clk;
     logic        stage_pos_ce;
     logic        stage_neg_ce;
-    
-    assign active_rst   = USE_FIFO ? rst_mck : rst_internal;
-    assign stage_clk    = USE_FIFO ? mck_i : bck_i;
-    assign stage_pos_ce = USE_FIFO ? clean_bck_pos_ce : 1'b1;
-    assign stage_neg_ce = USE_FIFO ? clean_bck_neg_ce : 1'b1;
-    
-    // Mux timing signals based on ENABLE_FIFO
     logic        stage_bck;
     logic        stage_lrck_d;
     logic [5:0]  stage_bit_cnt;
@@ -172,12 +165,31 @@ module i2s_top #(
     logic [23:0] stage_right_in;
     logic        stage_frame_done;
 
-    assign stage_bck        = USE_FIFO ? clean_bck : bck_i;
-    assign stage_lrck_d     = USE_FIFO ? clean_lrck_d : rx_lrck_d;
-    assign stage_bit_cnt    = USE_FIFO ? clean_bit_cnt : rx_bit_cnt;
-    assign stage_left_in    = USE_FIFO ? fifo_dout[47:24] : rx_left_data;
-    assign stage_right_in   = USE_FIFO ? fifo_dout[23:0]  : rx_right_data;
-    assign stage_frame_done = USE_FIFO ? (clean_frame_done && fifo_output_valid) : rx_frame_done;
+    generate
+        if (ENABLE_FIFO) begin : gen_fifo_mode
+            assign active_rst       = rst_mck;
+            assign stage_clk        = mck_i;
+            assign stage_pos_ce     = clean_bck_pos_ce;
+            assign stage_neg_ce     = clean_bck_neg_ce;
+            assign stage_bck        = clean_bck;
+            assign stage_lrck_d     = clean_lrck_d;
+            assign stage_bit_cnt    = clean_bit_cnt;
+            assign stage_left_in    = fifo_dout[47:24];
+            assign stage_right_in   = fifo_dout[23:0];
+            assign stage_frame_done = clean_frame_done && fifo_output_valid;
+        end else begin : gen_nofifo_mode
+            assign active_rst       = rst_internal;
+            assign stage_clk        = bck_i;
+            assign stage_pos_ce     = 1'b1;
+            assign stage_neg_ce     = 1'b1;
+            assign stage_bck        = bck_i;
+            assign stage_lrck_d     = rx_lrck_d;
+            assign stage_bit_cnt    = rx_bit_cnt;
+            assign stage_left_in    = rx_left_data;
+            assign stage_right_in   = rx_right_data;
+            assign stage_frame_done = rx_frame_done;
+        end
+    endgenerate
 
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
     logic [23:0] os_left_data;
@@ -245,13 +257,36 @@ module i2s_top #(
     // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
     // --------------------------------------------------------------------------
 `ifdef SYNTHESIS
+    logic clean_bck_buf;
     logic bck_oddr_clk;
     logic oddr_d0;
     logic oddr_d1;
 
-    assign bck_oddr_clk = USE_FIFO ? clean_bck : bck_i;
-    assign oddr_d0 = !INV_BCK;
-    assign oddr_d1 = INV_BCK;
+    // DCCA: Drive clean_bck onto the primary global clock network for low-skew, low-jitter ODDR clock
+    DCCA dcca_clean_bck (
+        .CLKI(clean_bck),
+        .CE(1'b1),
+        .CLKO(clean_bck_buf)
+    );
+
+    generate
+        if (ENABLE_FIFO) begin : gen_fifo_oddr
+            assign bck_oddr_clk = clean_bck_buf;
+        end else begin : gen_nofifo_oddr
+            assign bck_oddr_clk = bck_i;
+        end
+    endgenerate
+
+    // Register ODDR D0/D1 on stage_clk to ensure deterministic setup timing
+    always_ff @(posedge stage_clk or posedge active_rst) begin
+        if (active_rst) begin
+            oddr_d0 <= !INV_BCK;
+            oddr_d1 <= INV_BCK;
+        end else begin
+            oddr_d0 <= !INV_BCK;
+            oddr_d1 <= INV_BCK;
+        end
+    end
 
     ODDRX1F oddr_bck2 (
         .D0(oddr_d0),
@@ -268,6 +303,7 @@ module i2s_top #(
         .RST(active_rst),
         .Q(bck3_o)
     );
+
 `else
     // Behavioral Model for local iverilog testbench compatibility
     assign bck2_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;
