@@ -43,22 +43,22 @@ BLOCK RESETPATHS;
 # CH2 - Left Channel (J7 Header)
 # ------------------------------------------------------------------------------
 LOCATE COMP "bck2_o" SITE "F15";
-IOBUF  PORT "bck2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=FAST;
+IOBUF  PORT "bck2_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
 
 LOCATE COMP "le2_o"  SITE "G15";
-IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF  PORT "le2_o"  IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=SLOW;
 
 LOCATE COMP "sdo2_o" SITE "G16";
-IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF  PORT "sdo2_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=SLOW;
 
 # ------------------------------------------------------------------------------
 # CH3 - Right Channel (J8 Header)
 # ------------------------------------------------------------------------------
 LOCATE COMP "bck3_o" SITE "B16";
-IOBUF  PORT "bck3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=FAST;
+IOBUF  PORT "bck3_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
 
 LOCATE COMP "le3_o"  SITE "C16";
-IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF  PORT "le3_o"  IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=SLOW;
 
 LOCATE COMP "sdo3_o" SITE "D16";
-IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF  PORT "sdo3_o" IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=SLOW;

@@ -27,14 +27,25 @@ module pcm56_transmitter #(
     // Compile-time format configuration
     localparam logic LRCK_LEFT_VAL = (FORMAT_I2S == 1) ? 1'b0 : 1'b1;
 
-    // Latch Enable active range parametrized by WIDTH
-    wire le_active = (FORMAT_I2S == 1) ? 
-                     (bit_cnt_i >= 6'd1  && bit_cnt_i < WIDTH[5:0] + 6'd1) : 
-                     (bit_cnt_i >= 6'd63 || bit_cnt_i < WIDTH[5:0] + 6'd1);
+    // Non-OS window start: I2S→bit 1, LJ+FIFO→bit 33, LJ+nonFIFO→bit 1
+    localparam logic [5:0] NOS_START = (!FORMAT_I2S && USE_CLOCK_ENABLE) ? 6'd33 : 6'd1;
 
     wire transmit_slot = (ENABLE_OS == 1) ? 1'b1 : (lrck_d_i == LRCK_LEFT_VAL);
-    wire serial_active = transmit_slot && (bit_cnt_i >= 6'd1) && (bit_cnt_i <= WIDTH[5:0]);
-    wire load_word     = (bit_cnt_i == 6'd1);
+
+    // serial_active: OS→two windows, non-OS→single window gated by transmit_slot
+    wire serial_active = (ENABLE_OS) ?
+        ((bit_cnt_i >=  6'd1)  && (bit_cnt_i <  6'd1  + WIDTH[5:0])) ||
+        ((bit_cnt_i >= 6'd33)  && (bit_cnt_i < 6'd33  + WIDTH[5:0]))  :
+        transmit_slot && (bit_cnt_i >= NOS_START) && (bit_cnt_i < NOS_START + WIDTH[5:0]);
+
+    // load_word: start of each transmission window
+    wire load_word = (ENABLE_OS) ?
+        (bit_cnt_i ==  6'd1) || (bit_cnt_i == 6'd33) :
+        (bit_cnt_i == NOS_START);
+
+    // le_active: WIDTH-bit window (transmit_slot gated in always_ff)
+    wire le_active = ((bit_cnt_i >= NOS_START) && (bit_cnt_i < NOS_START + WIDTH[5:0])) ||
+                     (ENABLE_OS && (bit_cnt_i >= 6'd33) && (bit_cnt_i < 6'd33 + WIDTH[5:0]));
 
     logic [WIDTH-1:0] left_shift_out = '0;
     logic [WIDTH-1:0] right_shift_out = '0;
