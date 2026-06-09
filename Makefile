@@ -20,7 +20,7 @@ NEXTPNR := nextpnr-ecp5
 ECPPACK := ecppack
 IVERILOG:= iverilog
 VVP     := vvp
-OFL     := openFPGALoader -c dirtyJtag --freq 8000000
+OFL     := openFPGALoader -c dirtyJtag --freq 16000000
 
 # ==============================================================================
 # 預設目標：2x Oversampling 模式

@@ -87,11 +87,21 @@ module async_fifo #(
 
     // Read-Domain Watermark: almost_empty when fill <= threshold
     wire [ADDR_WIDTH:0] rd_fill = rd_wr_ptr_bin - rd_rd_ptr_bin;
-    assign almost_empty = (rd_fill <= ALMOST_EMPTY_THRESH);
+    always_ff @(posedge rd_clk or posedge rd_rst) begin
+        if (rd_rst)
+            almost_empty <= 1'b1;
+        else
+            almost_empty <= (rd_fill <= ALMOST_EMPTY_THRESH);
+    end
 
     // Write-Domain Watermark: almost_full when space <= threshold
     wire [ADDR_WIDTH:0] wr_fill = wr_wr_ptr_bin - wr_rd_ptr_bin;
-    assign almost_full = (wr_fill >= DEPTH - ALMOST_FULL_THRESH);
+    always_ff @(posedge wr_clk or posedge wr_rst) begin
+        if (wr_rst)
+            almost_full <= 1'b0;
+        else
+            almost_full <= (wr_fill >= DEPTH - ALMOST_FULL_THRESH);
+    end
 
     // --------------------------------------------------------------------------
     // Write Pointer Logic (Write Domain)

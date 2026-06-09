@@ -152,12 +152,20 @@ module i2s_top #(
     logic [47:0] fifo_dout;
     logic        fifo_empty;
     logic        fifo_full;
+    logic        fifo_almost_full;
+    logic        fifo_almost_empty;
+    
+    logic        fifo_af_s1, fifo_af_s2;
+    logic        fifo_ae_s1, fifo_ae_s2;
+    
+    logic        fifo_drop;
+    logic        fifo_repeat;
     
     logic        fifo_wr_en;
     assign fifo_wr_en = USE_FIFO ? (rx_frame_done && !fifo_full) : 1'b0;
     
     logic        fifo_rd_en;
-    assign fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty) : 1'b0;
+    assign fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty && !fifo_repeat) : 1'b0;
     
     logic        fifo_output_valid = 1'b0;
 
@@ -165,7 +173,12 @@ module i2s_top #(
         if (rst_mck) begin
             fifo_output_valid <= 1'b0;
         end else if (clean_frame_done) begin
-            fifo_output_valid <= fifo_rd_en;
+            if (fifo_drop)
+                fifo_output_valid <= 1'b0;
+            else if (fifo_repeat)
+                fifo_output_valid <= 1'b1;
+            else
+                fifo_output_valid <= fifo_rd_en;
         end
     end
     
@@ -178,13 +191,35 @@ module i2s_top #(
         .wr_en(fifo_wr_en),
         .din(fifo_din),
         .full(fifo_full),
+        .almost_full(fifo_almost_full),
         
         .rd_clk(mck_buf),
         .rd_rst(rst_mck),
         .rd_en(fifo_rd_en),
         .dout(fifo_dout),
-        .empty(fifo_empty)
+        .empty(fifo_empty),
+        .almost_empty(fifo_almost_empty)
     );
+
+    // --------------------------------------------------------------------------
+    // 4a. FIFO Fill-Level Recentering (Read-Domain Watermark Monitoring)
+    // --------------------------------------------------------------------------
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            fifo_af_s1 <= 1'b0;
+            fifo_af_s2 <= 1'b0;
+            fifo_ae_s1 <= 1'b0;
+            fifo_ae_s2 <= 1'b0;
+        end else begin
+            fifo_af_s1 <= fifo_almost_full;
+            fifo_af_s2 <= fifo_af_s1;
+            fifo_ae_s1 <= fifo_almost_empty;
+            fifo_ae_s2 <= fifo_ae_s1;
+        end
+    end
+
+    assign fifo_drop   = USE_FIFO &&  fifo_af_s2 && clean_frame_done;
+    assign fifo_repeat = USE_FIFO && !fifo_af_s2 && fifo_ae_s2 && clean_frame_done;
 
     logic        active_rst;
     logic        stage_clk;
