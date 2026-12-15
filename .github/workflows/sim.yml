@@ -1,0 +1,24 @@
+name: sim
+on: [push, pull_request]
+jobs:
+  sim_all:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (pinned apt versions where available)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog yosys python3-numpy python3-scipy
+          iverilog -V | head -1
+          yosys -V
+      # sim_hil needs the sibling ecp5-JTAGG repo; excluded from CI until
+      # it is vendored or checked out alongside. sim_soak/sim_mutation are
+      # long-running and run locally / nightly.
+      - name: Run simulation suite (excluding HIL/soak/mutation)
+        run: |
+          make sim sim_fir sim_fifo sim_drift sim_os sim_bittrue \
+               sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos \
+               sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase \
+               sim_bittrue_drift_slow sim_bittrue_drift_fast \
+               sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 \
+               sim_mute sim_reset sim_coeff lint
