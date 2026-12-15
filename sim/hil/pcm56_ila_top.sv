@@ -52,6 +52,7 @@ module pcm56_ila_top #(
     logic [23:0] dbg_dsp_in_left, dbg_dsp_in_right;
     logic [15:0] dbg_dsp_left, dbg_dsp_right;
     logic        dbg_frame_done, dbg_dsp_update, dbg_fifo_valid;
+    logic        dbg_mute, dbg_rx_frame_done;
     logic [10:0] dbg_fifo_fill;
 
     i2s_top #(
@@ -73,15 +74,33 @@ module pcm56_ila_top #(
         .dbg_frame_done_o(dbg_frame_done),
         .dbg_dsp_update_o(dbg_dsp_update),
         .dbg_fifo_fill_o(dbg_fifo_fill),
-        .dbg_fifo_valid_o(dbg_fifo_valid)
+        .dbg_fifo_valid_o(dbg_fifo_valid),
+        .dbg_mute_o(dbg_mute),
+        .dbg_rx_frame_done_o(dbg_rx_frame_done)
+    );
+
+    // Input jitter/drift monitor (CAPTURE_SRC=3): one sample per input
+    // frame, {period_mck_cycles, fifo_fill, mute, valid}.
+    logic        jitter_valid;
+    logic [31:0] jitter_sample;
+    jitter_monitor jitter_inst (
+        .mck_i(mck_i), .rst_i(!rst_ni),
+        .rx_frame_done_i(dbg_rx_frame_done), .bck_i(bck_i),
+        .fifo_fill_i(dbg_fifo_fill), .fifo_valid_i(dbg_fifo_valid),
+        .mute_i(dbg_mute),
+        .sample_valid_o(jitter_valid), .sample_o(jitter_sample),
+        .period_min_o(), .period_max_o(),
+        .fill_min_o(), .fill_max_o(), .frame_count_o()
     );
 
     // Capture strobe/data: register one MCK after the event so the captured
     // word is the post-update stage value.
     logic        sample_valid_r = 1'b0;
     logic [31:0] sample_data_r  = 32'd0;
-    wire         strobe = (CAPTURE_SRC == 1) ? dbg_frame_done : dbg_dsp_update;
+    wire         strobe = (CAPTURE_SRC == 3) ? jitter_valid :
+                          (CAPTURE_SRC == 1) ? dbg_frame_done : dbg_dsp_update;
     wire [31:0]  sample_mux =
+        (CAPTURE_SRC == 3) ? jitter_sample :
         (CAPTURE_SRC == 1) ? {dbg_stage_left, dbg_fifo_fill[7:0]} :
         (CAPTURE_SRC == 2) ? {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
                               dbg_fifo_fill[1:0]} :

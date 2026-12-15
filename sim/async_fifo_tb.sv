@@ -104,6 +104,10 @@ module async_fifo_tb;
     endtask
 
     int seed = 32'h20261215;
+    initial begin
+        int seed_arg;
+        if ($value$plusargs("seed=%d", seed_arg)) seed = seed_arg;
+    end
     int seq, target_wr, guard;
 
     initial begin

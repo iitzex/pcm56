@@ -15,7 +15,7 @@ MAX24 = (1 << 23) - 1
 MIN24 = -(1 << 23)
 
 
-def build(random_frames=300):
+def build(random_frames=300, seed=20261215):
     frames = []
     frames += [(0, 0)] * 30                                   # startup/flush
     frames += [(0x400000, 0)] + [(0, 0)] * 30                 # impulse L only
@@ -23,7 +23,7 @@ def build(random_frames=300):
     frames += [(MAX24, MIN24)] * 30                           # DC full scale
     frames += [(MIN24, MAX24)] * 30
     frames += [(1, -1), (-1, 1), (255, -255), (-256, 256)] * 8   # LSB level
-    rng = random.Random(20261215)
+    rng = random.Random(seed)
     frames += [(rng.randint(MIN24, MAX24), rng.randint(MIN24, MAX24))
                for _ in range(random_frames)]                 # full-range random
     for i in range(200):                                      # sine, indep. phase
@@ -36,8 +36,9 @@ def build(random_frames=300):
 def main():
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build" / "bittrue"
     random_frames = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+    seed = int(sys.argv[3]) if len(sys.argv) > 3 else 20261215
     out_dir.mkdir(parents=True, exist_ok=True)
-    frames = build(random_frames)
+    frames = build(random_frames, seed)
     with (out_dir / "stimulus.hex").open("w") as f:
         f.write(f"{len(frames):06x}\n")
         for left, right in frames:

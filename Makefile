@@ -234,25 +234,49 @@ sim_mute:
 # simulated end to end (TAP model readout -> CSV -> model comparison).
 # On the board, ila_read.py over dirtyJTAG replaces the TAP model.
 JTAGG_DIR := ../ecp5-JTAGG
+# Multi-seed random sweep: SEED_COUNT seeds x bittrue (300 random) + FIFO.
+SEED_COUNT ?= 10
+sim_seed_sweep:
+	@mkdir -p $(BUILD_DIR)/seed_sweep
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_tb.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/async_fifo_tb.vvp rtl/async_fifo.sv sim/async_fifo_tb.sv
+	@fail=0; for seed in $$(seq 1 $(SEED_COUNT)); do \
+	  echo "[SEED] $$seed"; \
+	  python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/seed_sweep 300 $$seed > /dev/null; \
+	  $(VVP) $(BUILD_DIR)/stage_dump_tb.vvp +outdir=$(BUILD_DIR)/seed_sweep > /dev/null || fail=1; \
+	  python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/seed_sweep --mode os > $(BUILD_DIR)/seed_sweep/log.txt || fail=1; \
+	  grep -q "PASS: all stages" $(BUILD_DIR)/seed_sweep/log.txt || { fail=1; cat $(BUILD_DIR)/seed_sweep/log.txt; }; \
+	  $(VVP) $(BUILD_DIR)/async_fifo_tb.vvp +seed=$$seed > $(BUILD_DIR)/seed_sweep/fifo.txt || fail=1; \
+	  grep -q PASS $(BUILD_DIR)/seed_sweep/fifo.txt || { fail=1; cat $(BUILD_DIR)/seed_sweep/fifo.txt; }; \
+	done; \
+	if [ $$fail -eq 0 ]; then echo "[SEED] PASS: $(SEED_COUNT) seeds x bittrue+fifo"; else echo "[SEED] FAIL"; exit 1; fi
+
+sim_jitter:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/jitter_monitor_tb.vvp sim/hil/jitter_monitor.sv sim/hil/jitter_monitor_tb.sv
+	$(VVP) $(BUILD_DIR)/jitter_monitor_tb.vvp
+	@printf 'index,ch0,ch1,ch2,ch3\n0,%d,0,0,0\n1,%d,0,0,0\n2,%d,0,0,0\n3,%d,0,0,0\n' 	  $$(( (256<<16) | (500<<5) | 8 )) $$(( (258<<16) | (501<<5) | 8 )) 	  $$(( (254<<16) | (502<<5) | 8 )) $$(( (256<<16) | (503<<5) | 8 )) 	  > $(BUILD_DIR)/jitter_demo.csv
+	python3 sim/hil/analyze_jitter.py $(BUILD_DIR)/jitter_demo.csv
+
 sim_hil:
 	@mkdir -p $(BUILD_DIR)/hil
 	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/hil
-	$(IVERILOG) -g2012 -DSIM -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb.vvp $(RTL_SRC) sim/hil/pcm56_ila_top.sv $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v sim/hil/pcm56_ila_tb.sv
+	$(IVERILOG) -g2012 -DSIM -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb.vvp $(RTL_SRC) sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v sim/hil/pcm56_ila_tb.sv
 	$(VVP) $(BUILD_DIR)/pcm56_ila_tb.vvp
 	python3 sim/hil/ila_capture_to_stage.py $(BUILD_DIR)/hil/capture.csv --src 0 --out $(BUILD_DIR)/hil/dsp_out.txt --stimulus $(BUILD_DIR)/hil/stimulus.csv
 
 # Synthesize the ILA wrapper top (JTAGG primitive, no LPF pins needed).
 synth_hil:
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC) sim/hil/pcm56_ila_top.sv; read_verilog $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v; synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC) sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv; read_verilog $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v; synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
 
 # RTL constants vs design/model constants (coefficient typo guard).
 sim_coeff:
 	python3 sim/check_coeff_drift.py
 
-sim_all: sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_hil sim_coeff
+sim_all: sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
 
-.PHONY: lint synth_hil all nos flash flash_nos load load_nos clean sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
+.PHONY: lint synth_hil all nos flash flash_nos load load_nos clean sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)

@@ -37,3 +37,15 @@
 `ENABLE_FIFO=0` passes source BCK through and clocks the pipeline from
 it: output jitter equals source jitter. Use only when the source clock
 is already the clean one.
+
+## Measuring it
+
+1. **Analog FFT (system truth)**: play a 20 kHz sine, FFT the DAC output.
+   Jitter shows as sidebands/noise floor; SNR_jitter = -20log10(2*pi*f*tj)
+   (1 ns RMS at 20 kHz = -78 dB, 100 ps = -98 dB). Also gives THD+N/image.
+2. **FPGA monitor (drift/wander)**: build the HIL wrapper with
+   CAPTURE_SRC=3, capture via JTAGG, run sim/hil/analyze_jitter.py.
+   Reports rate offset (ppm), period distribution, FIFO fill trend and
+   time-to-slip. Single-frame resolution is one BCK cycle; mean resolves ppm.
+3. **Oscilloscope**: persistence eye on BCK/LE; TIE/jitter option if
+   available measures MCK-derived edge jitter directly.

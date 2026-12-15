@@ -12,6 +12,9 @@ bit-true software model (`sim/bittrue/model.py`).
   - `0`: `{dsp_left[15:0], dsp_right[15:0]}`, strobe on dsp_update
   - `1`: `{stage_left[23:0], fifo_fill[7:0]}`, strobe on frame_done
   - `2`: `{dsp_in_left[23:0], flags}`, strobe on dsp_update
+  - `3`: jitter monitor `{period_mck_cycles, fifo_fill, mute, valid}`,
+    strobe per input frame; analyze with `analyze_jitter.py`
+    (rate offset ppm, period distribution, fill trend/time-to-slip)
 - `pcm56_ila_tb.sv` — full-chain simulation: I2S stimulus in, ILA capture,
   JTAGG ER1/ER2 readout via the ecp5-JTAGG TAP model, writes
   `build/hil/capture.csv` in `ila_read.py` format.

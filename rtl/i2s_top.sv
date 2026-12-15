@@ -48,7 +48,8 @@ module i2s_top #(
     output logic        dbg_dsp_update_o,
     output logic [10:0] dbg_fifo_fill_o,
     output logic        dbg_fifo_valid_o,
-    output logic        dbg_mute_o
+    output logic        dbg_mute_o,
+    output logic        dbg_rx_frame_done_o
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
@@ -470,6 +471,19 @@ module i2s_top #(
     // before the next BCK posedge; 1 cycle = ~88 ns at 44.1 kHz/256Fs).
     // In no-FIFO mode the source BCK is passed through (jitter = source).
     // --------------------------------------------------------------------------
+    assign dbg_stage_left_o  = stage_left_in;
+    assign dbg_stage_right_o = stage_right_in;
+    assign dbg_dsp_in_left_o  = dsp_in_left;
+    assign dbg_dsp_in_right_o = dsp_in_right;
+    assign dbg_dsp_left_o    = dsp_left_data;
+    assign dbg_dsp_right_o   = dsp_right_data;
+    assign dbg_frame_done_o  = stage_frame_done_fir;
+    assign dbg_dsp_update_o  = dsp_update;
+    assign dbg_fifo_fill_o   = fifo_rd_fill;
+    assign dbg_fifo_valid_o  = fifo_output_valid;
+    assign dbg_mute_o        = mute_active;
+    assign dbg_rx_frame_done_o = rx_frame_done;
+
 `ifdef SYNTHESIS
     // BCK lookahead: value clean_bck will take two MCK edges from now
     // (one edge for the D register, one for the ODDR sample), so the
@@ -559,18 +573,6 @@ module i2s_top #(
 `else
     // Behavioral model of the ODDR output stage for iverilog: BCK edges
     // coincident with clean_bck; SDO/LE delayed one MCK (ODDR sample).
-    assign dbg_stage_left_o  = stage_left_in;
-    assign dbg_stage_right_o = stage_right_in;
-    assign dbg_dsp_in_left_o  = dsp_in_left;
-    assign dbg_dsp_in_right_o = dsp_in_right;
-    assign dbg_dsp_left_o    = dsp_left_data;
-    assign dbg_dsp_right_o   = dsp_right_data;
-    assign dbg_frame_done_o  = stage_frame_done_fir;
-    assign dbg_dsp_update_o  = dsp_update;
-    assign dbg_fifo_fill_o   = fifo_rd_fill;
-    assign dbg_fifo_valid_o  = fifo_output_valid;
-    assign dbg_mute_o        = mute_active;
-
     generate
         if (ENABLE_FIFO) begin : gen_fifo_oddr_model
             logic sdo2_q = 1'b0, le2_q = 1'b0, sdo3_q = 1'b0, le3_q = 1'b0;
