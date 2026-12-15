@@ -433,6 +433,8 @@ module i2s_top #(
         .right_data_o(dsp_right_data)
     );
 
+    logic sdo2_int, le2_int, sdo3_int, le3_int;
+
     // 7. Serial Transmitter Module (Stage 2 - Parametric 16-bit)
     pcm56_transmitter #(
         .FORMAT_I2S(FORMAT_I2S),
@@ -447,65 +449,116 @@ module i2s_top #(
         .right_data_i(dsp_right_data),
         .bit_cnt_i(stage_bit_cnt),
         .lrck_d_i(stage_lrck_d),
-        .sdo2_o(sdo2_o),
-        .le2_o(le2_o),
-        .sdo3_o(sdo3_o),
-        .le3_o(le3_o)
+        .sdo2_o(sdo2_int),
+        .le2_o(le2_int),
+        .sdo3_o(sdo3_int),
+        .le3_o(le3_int)
     );
 
     // --------------------------------------------------------------------------
-    // Low-Jitter Output Clock Reclocking via ODDRX1F Primitives
+    // Low-Jitter Output Reclocking via ODDRX1F Primitives
+    //
+    // Jitter architecture: in FIFO mode every DAC-facing edge (BCK, SDO, LE)
+    // is produced by an IO ODDR clocked directly by mck_buf, so edge timing
+    // is set by the MCK oscillator + ODDR, not by fabric routing delay.
+    // Previously BCK went fabric divider -> DCCA -> ODDR SCLK, and SDO/LE
+    // were plain fabric registers whose output delay varies with routing
+    // and PVT. The ODDR D inputs are registered one MCK ahead (lookahead
+    // for BCK) so BCK edges stay coincident with clean_bck edges; SDO/LE
+    // transitions land one MCK after the internal negedge-CE update, which
+    // centers data in the BCK period (setup = MCK_PER_BCK/2-1 MCK cycles
+    // before the next BCK posedge; 1 cycle = ~88 ns at 44.1 kHz/256Fs).
+    // In no-FIFO mode the source BCK is passed through (jitter = source).
     // --------------------------------------------------------------------------
 `ifdef SYNTHESIS
-    logic clean_bck_buf;
-    logic bck_oddr_clk;
-    logic oddr_d0;
-    logic oddr_d1;
-
-    // DCCA: Drive clean_bck onto the primary global clock network for low-skew, low-jitter ODDR clock
-    DCCA dcca_clean_bck (
-        .CLKI(clean_bck),
-        .CE(1'b1),
-        .CLKO(clean_bck_buf)
-    );
-
-    generate
-        if (ENABLE_FIFO) begin : gen_fifo_oddr
-            assign bck_oddr_clk = clean_bck_buf;
-        end else begin : gen_nofifo_oddr
-            assign bck_oddr_clk = bck_i;
-        end
-    endgenerate
-
-    // Register ODDR D0/D1 on stage_clk to ensure deterministic setup timing
-    always_ff @(posedge stage_clk or posedge active_rst) begin
-        if (active_rst) begin
-            oddr_d0 <= !INV_BCK;
-            oddr_d1 <= INV_BCK;
+    // BCK lookahead: value clean_bck will take two MCK edges from now
+    // (one edge for the D register, one for the ODDR sample), so the
+    // ODDR output transition coincides with the clean_bck transition.
+    // clean_bck toggles every MCK_PER_BCK/2 MCK cycles.
+    logic [2:0] bck_div_mirror = 3'd0;
+    logic       bck_val_mirror = 1'b0;
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            bck_div_mirror <= 3'd0;
+            bck_val_mirror <= 1'b0;
+        end else if (bck_div_mirror >= (MCK_PER_BCK/2 - 1)) begin
+            bck_div_mirror <= 3'd0;
+            bck_val_mirror <= ~bck_val_mirror;
         end else begin
-            oddr_d0 <= !INV_BCK;
-            oddr_d1 <= INV_BCK;
+            bck_div_mirror <= bck_div_mirror + 3'd1;
+        end
+    end
+    // Toggles within the next two edges: div at max (toggle next edge)
+    // or max-1 (toggle in two edges); MCK_PER_BCK=2 toggles every edge.
+    wire bck_toggle_1 = (bck_div_mirror >= (MCK_PER_BCK/2 - 1));
+    wire bck_toggle_2 = (MCK_PER_BCK == 2) ||
+                        (bck_div_mirror == (MCK_PER_BCK/2 - 2));
+    wire bck_next2 = bck_val_mirror ^ bck_toggle_1 ^ bck_toggle_2;
+    wire bck_d = INV_BCK ? ~bck_next2 : bck_next2;
+
+    logic oddr_bck_d, oddr_sdo2_d, oddr_le2_d, oddr_sdo3_d, oddr_le3_d;
+    logic oddr_sdo2_d0, oddr_le2_d0, oddr_sdo3_d0, oddr_le3_d0;
+    // At MCK_PER_BCK=2 the ODDR D1 slot places SDO/LE transitions a
+    // quarter BCK after the internal update (D0 holds the old value);
+    // at wider ratios D0=D1 transitions one MCK after update, still
+    // centered. Either way setup to the next BCK posedge >= 1/4 BCK.
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            oddr_sdo2_d0 <= 1'b0; oddr_le2_d0 <= 1'b0;
+            oddr_sdo3_d0 <= 1'b0; oddr_le3_d0 <= 1'b0;
+        end else begin
+            oddr_sdo2_d0 <= oddr_sdo2_d; oddr_le2_d0 <= oddr_le2_d;
+            oddr_sdo3_d0 <= oddr_sdo3_d; oddr_le3_d0 <= oddr_le3_d;
+        end
+    end
+    wire sdo2_d0 = (MCK_PER_BCK == 2) ? oddr_sdo2_d0 : oddr_sdo2_d;
+    wire le2_d0  = (MCK_PER_BCK == 2) ? oddr_le2_d0  : oddr_le2_d;
+    wire sdo3_d0 = (MCK_PER_BCK == 2) ? oddr_sdo3_d0 : oddr_sdo3_d;
+    wire le3_d0  = (MCK_PER_BCK == 2) ? oddr_le3_d0  : oddr_le3_d;
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            oddr_bck_d  <= INV_BCK ? 1'b1 : 1'b0;
+            oddr_sdo2_d <= 1'b0;
+            oddr_le2_d  <= 1'b0;
+            oddr_sdo3_d <= 1'b0;
+            oddr_le3_d  <= 1'b0;
+        end else begin
+            oddr_bck_d  <= bck_d;
+            oddr_sdo2_d <= sdo2_int;
+            oddr_le2_d  <= le2_int;
+            oddr_sdo3_d <= sdo3_int;
+            oddr_le3_d  <= le3_int;
         end
     end
 
-    ODDRX1F oddr_bck2 (
-        .D0(oddr_d0),
-        .D1(oddr_d1),
-        .SCLK(bck_oddr_clk),
-        .RST(active_rst),
-        .Q(bck2_o)
-    );
-
-    ODDRX1F oddr_bck3 (
-        .D0(oddr_d0),
-        .D1(oddr_d1),
-        .SCLK(bck_oddr_clk),
-        .RST(active_rst),
-        .Q(bck3_o)
-    );
+    generate
+        if (ENABLE_FIFO) begin : gen_fifo_oddr
+            ODDRX1F oddr_bck2 (.D0(oddr_bck_d), .D1(oddr_bck_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(bck2_o));
+            ODDRX1F oddr_bck3 (.D0(oddr_bck_d), .D1(oddr_bck_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(bck3_o));
+            ODDRX1F oddr_sdo2 (.D0(sdo2_d0), .D1(oddr_sdo2_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(sdo2_o));
+            ODDRX1F oddr_le2  (.D0(le2_d0), .D1(oddr_le2_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(le2_o));
+            ODDRX1F oddr_sdo3 (.D0(sdo3_d0), .D1(oddr_sdo3_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(sdo3_o));
+            ODDRX1F oddr_le3  (.D0(le3_d0), .D1(oddr_le3_d),
+                               .SCLK(mck_buf), .RST(rst_mck), .Q(le3_o));
+        end else begin : gen_nofifo_oddr
+            // Source-clocked mode: BCK/SDO/LE follow the input clock.
+            assign bck2_o = INV_BCK ? ~bck_i : bck_i;
+            assign bck3_o = INV_BCK ? ~bck_i : bck_i;
+            assign sdo2_o = sdo2_int;
+            assign le2_o  = le2_int;
+            assign sdo3_o = sdo3_int;
+            assign le3_o  = le3_int;
+        end
+    endgenerate
 
 `else
-    // Behavioral Model for local iverilog testbench compatibility
+    // Behavioral model of the ODDR output stage for iverilog: BCK edges
+    // coincident with clean_bck; SDO/LE delayed one MCK (ODDR sample).
     assign dbg_stage_left_o  = stage_left_in;
     assign dbg_stage_right_o = stage_right_in;
     assign dbg_dsp_in_left_o  = dsp_in_left;
@@ -518,8 +571,46 @@ module i2s_top #(
     assign dbg_fifo_valid_o  = fifo_output_valid;
     assign dbg_mute_o        = mute_active;
 
-    assign bck2_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;
-    assign bck3_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;
+    generate
+        if (ENABLE_FIFO) begin : gen_fifo_oddr_model
+            logic sdo2_q = 1'b0, le2_q = 1'b0, sdo3_q = 1'b0, le3_q = 1'b0;
+            if (MCK_PER_BCK == 2) begin : gen_oddr_model_half
+                // D1-slot transition: quarter BCK after internal update.
+                always_ff @(negedge mck_buf or posedge rst_mck) begin
+                    if (rst_mck) begin
+                        sdo2_q <= 1'b0; le2_q <= 1'b0;
+                        sdo3_q <= 1'b0; le3_q <= 1'b0;
+                    end else begin
+                        sdo2_q <= sdo2_int; le2_q <= le2_int;
+                        sdo3_q <= sdo3_int; le3_q <= le3_int;
+                    end
+                end
+            end else begin : gen_oddr_model_full
+                always_ff @(posedge mck_buf or posedge rst_mck) begin
+                    if (rst_mck) begin
+                        sdo2_q <= 1'b0; le2_q <= 1'b0;
+                        sdo3_q <= 1'b0; le3_q <= 1'b0;
+                    end else begin
+                        sdo2_q <= sdo2_int; le2_q <= le2_int;
+                        sdo3_q <= sdo3_int; le3_q <= le3_int;
+                    end
+                end
+            end
+            assign bck2_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign bck3_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign sdo2_o = sdo2_q;
+            assign le2_o  = le2_q;
+            assign sdo3_o = sdo3_q;
+            assign le3_o  = le3_q;
+        end else begin : gen_nofifo_oddr_model
+            assign bck2_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign bck3_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign sdo2_o = sdo2_int;
+            assign le2_o  = le2_int;
+            assign sdo3_o = sdo3_int;
+            assign le3_o  = le3_int;
+        end
+    endgenerate
 `endif
 
 endmodule
