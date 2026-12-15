@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Dual PCM56 DAC Serial Transmitter (Stage 2 Serializer - Parametric Width)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
@@ -43,9 +44,14 @@ module pcm56_transmitter #(
         (bit_cnt_i ==  6'd1) || (bit_cnt_i == 6'd33) :
         (bit_cnt_i == NOS_START);
 
-    // le_active: WIDTH-bit window (transmit_slot gated in always_ff)
-    wire le_active = ((bit_cnt_i >= NOS_START) && (bit_cnt_i < NOS_START + WIDTH[5:0])) ||
-                     (ENABLE_OS && (bit_cnt_i >= 6'd33) && (bit_cnt_i < 6'd33 + WIDTH[5:0]));
+    // le_active: WIDTH-bit window(s) matching serial_active. In OS mode both
+    // windows (bit 1 and bit 33) need LE regardless of format; using
+    // NOS_START for the first window broke LJ+OS (NOS_START=33 there, so LE
+    // pulsed only once per frame and the phase-1 sample never latched).
+    wire le_active = (ENABLE_OS) ?
+        ((bit_cnt_i >=  6'd1)  && (bit_cnt_i <  6'd1  + WIDTH[5:0])) ||
+        ((bit_cnt_i >= 6'd33)  && (bit_cnt_i < 6'd33 + WIDTH[5:0]))  :
+        ((bit_cnt_i >= NOS_START) && (bit_cnt_i < NOS_START + WIDTH[5:0]));
 
     logic [WIDTH-1:0] left_shift_out = '0;
     logic [WIDTH-1:0] right_shift_out = '0;

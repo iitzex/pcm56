@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // I2S to Dual PCM56 DAC Serial Converter (Hierarchical Pipelined Top-Level)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
@@ -7,6 +8,11 @@ module i2s_top #(
     parameter int FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
     parameter int INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
     parameter int ENABLE_FIFO= 1, // 1: Enable Async BRAM FIFO for Jitter Reduction
+    parameter int MCK_PER_BCK= 4, // MCK/BCK ratio: 2=128Fs, 4=256Fs, 8=512Fs
+    parameter int INVERSE_SINC= 0, // 1: FIR ZOH droop compensation
+    parameter int FIFO_PREFILL= 0, // frames to prefill before unmute (0=off)
+    parameter int RX_WIDTH    = 24, // input word width (16/20/24), left-justified into 24
+    parameter int SLOT_BITS   = 32, // input slot bits (32=64Fs BCK, 24=48Fs)
 `ifdef ENABLE_OS
     parameter int ENABLE_OS  = 1
 `else
@@ -29,7 +35,20 @@ module i2s_top #(
     // Right Channel PCM56 Interface (CH3)
     output logic bck3_o,
     output logic le3_o,
-    output logic sdo3_o
+    output logic sdo3_o,
+
+    // Debug taps for ILA capture (leave unconnected in normal builds)
+    output logic [23:0] dbg_stage_left_o,
+    output logic [23:0] dbg_stage_right_o,
+    output logic [23:0] dbg_dsp_in_left_o,
+    output logic [23:0] dbg_dsp_in_right_o,
+    output logic [15:0] dbg_dsp_left_o,
+    output logic [15:0] dbg_dsp_right_o,
+    output logic        dbg_frame_done_o,
+    output logic        dbg_dsp_update_o,
+    output logic [10:0] dbg_fifo_fill_o,
+    output logic        dbg_fifo_valid_o,
+    output logic        dbg_mute_o
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
@@ -79,16 +98,22 @@ module i2s_top #(
     // Module Instantiations
     // --------------------------------------------------------------------------
     // 2. Audio Capture Module (Stage 0 - Parametric 24-bit Capture)
+    logic [RX_WIDTH-1:0] rx_left_raw;
+    logic [RX_WIDTH-1:0] rx_right_raw;
+    assign rx_left_data  = rx_left_raw << (24 - RX_WIDTH);
+    assign rx_right_data = rx_right_raw << (24 - RX_WIDTH);
+
     i2s_receiver #(
         .FORMAT_I2S(FORMAT_I2S),
-        .WIDTH(24)
+        .WIDTH(RX_WIDTH),
+        .SLOT_BITS(SLOT_BITS)
     ) receiver_inst (
         .bck_i(bck_i),
         .rst_i(rst_internal),
         .lrck_i(lrck_sync1),
         .data_i(data_sync1),
-        .left_data_o(rx_left_data),
-        .right_data_o(rx_right_data),
+        .left_data_o(rx_left_raw),
+        .right_data_o(rx_right_raw),
         .frame_done_o(rx_frame_done),
         .bit_cnt_o(rx_bit_cnt),
         .lrck_d_o(rx_lrck_d)
@@ -103,7 +128,7 @@ module i2s_top #(
     logic       clean_lrck_d;
     logic       clean_frame_done;
 
-    timing_gen timing_gen_inst (
+    timing_gen #(.MCK_PER_BCK(MCK_PER_BCK)) timing_gen_inst (
         .mck_i(mck_buf),
         .rst_mck_i(rst_mck),
         .clean_bck_o(clean_bck),
@@ -133,16 +158,27 @@ module i2s_top #(
     // DCCA CE = stage_pos_ce delayed by 1 MCK → FIR computes between BCK edges
     // --------------------------------------------------------------------------
     logic fir_clk;
-`ifdef SYNTHESIS
     logic stage_pos_ce_q;
     always_ff @(posedge mck_buf) stage_pos_ce_q <= clean_bck_pos_ce;
+`ifdef SYNTHESIS
     DCCA dcca_fir (
         .CLKI(mck_buf),
         .CE(stage_pos_ce_q),
         .CLKO(fir_clk)
     );
 `else
-    assign fir_clk = mck_buf;
+    // Behavioral gated clock matching the synthesized DCCA behavior: one
+    // fir_clk pulse per BCK step, rising 1 MCK after clean_bck_pos_ce (i.e.
+    // after clean_bit_cnt has incremented). Tying fir_clk to mck_buf instead
+    // would let the FIR sample stage_frame_done_fir (held for 4 MCK cycles)
+    // four times per frame and shift its history 4x, so simulation would not
+    // represent the synthesized design.
+    logic fir_clk_r = 1'b0;
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) fir_clk_r <= 1'b0;
+        else         fir_clk_r <= stage_pos_ce_q;
+    end
+    assign fir_clk = fir_clk_r;
 `endif
 
     // 4. Asynchronous BRAM FIFO (Elastic Buffer for Jitter Isolation)
@@ -154,6 +190,7 @@ module i2s_top #(
     logic        fifo_full;
     logic        fifo_almost_full;
     logic        fifo_almost_empty;
+    logic [10:0] fifo_rd_fill;
     
     logic        fifo_af_s1, fifo_af_s2;
     logic        fifo_ae_s1, fifo_ae_s2;
@@ -164,21 +201,71 @@ module i2s_top #(
     logic        fifo_wr_en;
     assign fifo_wr_en = USE_FIFO ? (rx_frame_done && !fifo_full) : 1'b0;
     
+    // fifo_drop is an EXTRA mid-frame read (see recentering below): it
+    // discards one FIFO word so the fill level actually decreases, while the
+    // normal frame_done read stays valid. (Invalidating the normal read
+    // instead would leave the fill unchanged and mute the output for as long
+    // as almost_full stays asserted.)
+    // Prefill: hold output muted (and don't drain) until the FIFO first
+    // reaches FIFO_PREFILL frames, so playback starts from a centered
+    // buffer instead of repeating frames at startup. 0 disables.
+    logic        fifo_primed = (FIFO_PREFILL == 0);
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck)
+            fifo_primed <= (FIFO_PREFILL == 0);
+        else if (!fifo_primed && fifo_rd_fill >= FIFO_PREFILL[10:0])
+            fifo_primed <= 1'b1;
+    end
+
+    // Clock-loss watchdog: toggle on each received frame (BCK domain),
+    // synchronize to MCK, mute if no frame arrives for MUTE_TIMEOUT_MCK
+    // MCK cycles (default 4096 = 16 frames at 256Fs). Covers BCK/LRCK loss
+    // and a stopped source; output goes to digital zero instead of
+    // repeating the last FIFO word forever.
+    localparam int MUTE_TIMEOUT_MCK = 4096;
+    logic frame_toggle = 1'b0;
+    always_ff @(posedge bck_i or posedge rst_internal) begin
+        if (rst_internal) frame_toggle <= 1'b0;
+        else if (rx_frame_done) frame_toggle <= ~frame_toggle;
+    end
+    logic [2:0] frame_sync = 3'd0;
+    logic [12:0] mute_cnt = 13'd0;
+    logic        mute_active = 1'b1;
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            frame_sync  <= 3'd0;
+            mute_cnt    <= 13'd0;
+            mute_active <= 1'b1;
+        end else begin
+            frame_sync <= {frame_sync[1:0], frame_toggle};
+            if (frame_sync[2] != frame_sync[1]) begin
+                mute_cnt    <= 13'd0;
+                mute_active <= 1'b0;
+            end else if (mute_cnt < MUTE_TIMEOUT_MCK[12:0]) begin
+                mute_cnt <= mute_cnt + 13'd1;
+            end else begin
+                mute_active <= 1'b1;
+            end
+        end
+    end
+
     logic        fifo_rd_en;
-    assign fifo_rd_en = USE_FIFO ? (clean_frame_done && !fifo_empty && !fifo_repeat) : 1'b0;
-    
+    assign fifo_rd_en = USE_FIFO ? (fifo_primed &&
+                                    ((clean_frame_done && !fifo_empty && !fifo_repeat)
+                                     || fifo_drop)) : 1'b0;
+
     logic        fifo_output_valid = 1'b0;
 
     always_ff @(posedge mck_buf or posedge rst_mck) begin
         if (rst_mck) begin
             fifo_output_valid <= 1'b0;
         end else if (clean_frame_done) begin
-            if (fifo_drop)
+            if (!fifo_primed)
                 fifo_output_valid <= 1'b0;
             else if (fifo_repeat)
                 fifo_output_valid <= 1'b1;
             else
-                fifo_output_valid <= fifo_rd_en;
+                fifo_output_valid <= !fifo_empty;
         end
     end
     
@@ -198,7 +285,8 @@ module i2s_top #(
         .rd_en(fifo_rd_en),
         .dout(fifo_dout),
         .empty(fifo_empty),
-        .almost_empty(fifo_almost_empty)
+        .almost_empty(fifo_almost_empty),
+        .rd_fill_o(fifo_rd_fill)
     );
 
     // --------------------------------------------------------------------------
@@ -218,7 +306,36 @@ module i2s_top #(
         end
     end
 
-    assign fifo_drop   = USE_FIFO &&  fifo_af_s2 && clean_frame_done;
+    // Drop: extra mid-frame reads (bit_cnt 32) discard one word at a time so
+    // the fill level actually decreases; the discarded word is skipped in the
+    // output sequence. Hysteresis: once almost_full triggers, dropping stays
+    // active until the read-domain fill estimate falls to half depth, so the
+    // FIFO recenters instead of hovering at the watermark. Drops are rate
+    // limited to one per 16 frames, spreading the loss out (enough for any
+    // realistic clock drift; faster sustained overrun is absorbed by
+    // write-side drops at full, without muting the output). Mid-frame timing
+    // keeps the extra read clear of the FIR frame arrival (bit_cnt 0) and
+    // the frame_done read (bit_cnt 63).
+    localparam logic [10:0] FIFO_DROP_TARGET = 11'd512;
+    logic       fifo_drop_active = 1'b0;
+    logic [3:0] fifo_drop_div    = 4'd0;
+
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            fifo_drop_active <= 1'b0;
+            fifo_drop_div    <= 4'd0;
+        end else if (clean_frame_done) begin
+            fifo_drop_div <= fifo_drop_div + 4'd1;
+            if (fifo_af_s2)
+                fifo_drop_active <= 1'b1;
+            else if (fifo_rd_fill <= FIFO_DROP_TARGET)
+                fifo_drop_active <= 1'b0;
+        end
+    end
+
+    assign fifo_drop   = USE_FIFO && fifo_drop_active && !fifo_empty
+                         && (fifo_drop_div == 4'd0)
+                         && clean_bck_pos_ce && (clean_bit_cnt == 6'd32);
     assign fifo_repeat = USE_FIFO && !fifo_af_s2 && fifo_ae_s2 && clean_frame_done;
 
     logic        active_rst;
@@ -266,14 +383,15 @@ module i2s_top #(
         end
     endgenerate
 
-    // 5. 2x Oversampling FIR Module (Stage 0.5 - 31-Tap HBF + Inverse Sinc)
+    // 5. 2x Oversampling FIR Module (Stage 0.5 - 47-Tap Half-Band)
     // Runs on gated fir_clk — MAC compute shifted away from BCK output edges
     // clk_en_i=1 since the clock itself only fires when FIR should compute
     logic [23:0] os_left_data;
     logic [23:0] os_right_data;
 
     oversampler_fir #(
-        .WIDTH(24)
+        .WIDTH(24),
+        .INVERSE_SINC(INVERSE_SINC)
     ) oversampler_inst (
         .clk_i(fir_clk),
         .rst_i(active_rst),
@@ -292,8 +410,13 @@ module i2s_top #(
     logic [23:0] dsp_in_right;
     logic        dsp_update;
 
-    assign dsp_in_left  = USE_OS ? os_left_data  : stage_left_in;
-    assign dsp_in_right = USE_OS ? os_right_data : stage_right_in;
+    // Mute (digital zero into DSP) until FIFO prefill completes or when
+    // the input clock/source is lost.
+    wire mute_now = (USE_FIFO && !fifo_primed) || mute_active;
+    assign dsp_in_left  = mute_now ? 24'd0 :
+                          USE_OS ? os_left_data  : stage_left_in;
+    assign dsp_in_right = mute_now ? 24'd0 :
+                          USE_OS ? os_right_data : stage_right_in;
     assign dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
@@ -383,6 +506,18 @@ module i2s_top #(
 
 `else
     // Behavioral Model for local iverilog testbench compatibility
+    assign dbg_stage_left_o  = stage_left_in;
+    assign dbg_stage_right_o = stage_right_in;
+    assign dbg_dsp_in_left_o  = dsp_in_left;
+    assign dbg_dsp_in_right_o = dsp_in_right;
+    assign dbg_dsp_left_o    = dsp_left_data;
+    assign dbg_dsp_right_o   = dsp_right_data;
+    assign dbg_frame_done_o  = stage_frame_done_fir;
+    assign dbg_dsp_update_o  = dsp_update;
+    assign dbg_fifo_fill_o   = fifo_rd_fill;
+    assign dbg_fifo_valid_o  = fifo_output_valid;
+    assign dbg_mute_o        = mute_active;
+
     assign bck2_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;
     assign bck3_o = (INV_BCK == 1) ? ~stage_bck : stage_bck;
 `endif

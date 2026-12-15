@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // I2S / Left-Justified Audio Receiver (Capture Stage 0 - Parametric Word Length)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
@@ -5,7 +6,8 @@
 // ==============================================================================
 module i2s_receiver #(
     parameter int FORMAT_I2S = 1,
-    parameter int WIDTH      = 24  // Target capture resolution (e.g. 16, 18, 20, 24)
+    parameter int WIDTH      = 24, // Capture resolution (16, 18, 20, 24)
+    parameter int SLOT_BITS  = 32  // Bits per channel slot (32=64Fs, 24=48Fs)
 ) (
     input  logic             bck_i,
     input  logic             rst_i,
@@ -21,7 +23,7 @@ module i2s_receiver #(
 
     // Compile-time constants for window capturing based on format and width
     localparam logic LRCK_LEFT_VAL = (FORMAT_I2S == 1) ? 1'b0 : 1'b1;
-    localparam logic [5:0] SLOT_END = 6'd63;
+    localparam logic [5:0] SLOT_END = SLOT_BITS[5:0] - 6'd1;
     localparam logic [5:0] SAMPLE_START  = (FORMAT_I2S == 1) ? 6'd2 : 6'd1;
     localparam logic [5:0] SAMPLE_END    = SAMPLE_START + WIDTH[5:0] - 6'd1;
     localparam logic [5:0] SAMPLE_LOAD   = SAMPLE_START + WIDTH[5:0];

@@ -1,0 +1,285 @@
+`timescale 1ns/1ps
+// Stage-value dump for bit-true software comparison (sim/bittrue/compare.py).
+//
+// Drives I2S stimulus (build/bittrue/stimulus.hex) into i2s_top (FIFO + OS)
+// and records, as signed decimal text, the value at each pipeline stage:
+//   rx.txt      receiver output per frame        idx L R            (24-bit)
+//   fir_in.txt  sample shifted into FIR history  idx L R            (24-bit)
+//   dsp_in.txt  FIR output at each dsp_update    idx cycle bit_cnt L R
+//               dither_l dither_r err_l err_r lfsr_l1 lfsr_l2 lfsr_r1 lfsr_r2
+//   dsp_out.txt DSP 16-bit output per update     idx L R
+//   tx.txt      PCM56 serial decoded             idx L R            (16-bit)
+// Internal DSP state (dither/error/LFSR) is dumped so the software model can
+// be seeded/checked exactly instead of guessing cycle alignment.
+module stage_dump_tb;
+
+    logic mck = 1'b0;
+    logic rst_n = 1'b0;
+    logic bck = 1'b0;
+    logic lrck = 1'b1;
+    logic data = 1'b0;
+    wire bck2, le2, sdo2, bck3, le3, sdo3;
+
+`ifdef BT_LJ
+    localparam int FORMAT_I2S = 0;
+`else
+    localparam int FORMAT_I2S = 1;
+`endif
+`ifdef BT_NOS
+    localparam int ENABLE_OS = 0;
+`else
+    localparam int ENABLE_OS = 1;
+`endif
+`ifdef BT_MCK_DIV8
+    localparam int MCK_PER_BCK = 8;
+`elsif BT_MCK_DIV2
+    localparam int MCK_PER_BCK = 2;
+`else
+    localparam int MCK_PER_BCK = 4;
+`endif
+
+`ifdef BT_IS
+    localparam int INVERSE_SINC = 1;
+`else
+    localparam int INVERSE_SINC = 0;
+`endif
+`ifdef BT_PREFILL
+    localparam int FIFO_PREFILL = 64;
+`else
+    localparam int FIFO_PREFILL = 0;
+`endif
+`ifdef BT_SLOT24_RX20
+    localparam int RX_WIDTH = 20;
+    localparam int SLOT_BITS = 24;
+`else
+    localparam int RX_WIDTH = 24;
+    localparam int SLOT_BITS = 32;
+`endif
+
+    i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(ENABLE_OS),
+              .MCK_PER_BCK(MCK_PER_BCK), .INVERSE_SINC(INVERSE_SINC),
+              .FIFO_PREFILL(FIFO_PREFILL), .RX_WIDTH(RX_WIDTH),
+              .SLOT_BITS(SLOT_BITS)) dut (
+        .mck_i(mck), .rst_ni(rst_n),
+        .lrck_i(lrck), .bck_i(bck), .data_i(data),
+        .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
+        .bck3_o(bck3), .le3_o(le3), .sdo3_o(sdo3)
+    );
+
+    // Clock periods via plusargs (ns, real): nominal mck_half=20 (256Fs at
+    // the TB's nominal Fs), bck_half=80 (64Fs). Sweep examples:
+    //   512Fs: -DBT_MCK_DIV8 +mck_half=10
+    //   128Fs: -DBT_MCK_DIV2 +mck_half=40
+    //   input drift slow/fast: +bck_half=88 / +bck_half=72
+    //   async phase offset: +bck_phase=37
+    real mck_half = 20.0;
+    real bck_half = 80.0;
+    real bck_phase = 0.0;
+    initial begin : clocks
+        void'($value$plusargs("mck_half=%f", mck_half));
+        void'($value$plusargs("bck_half=%f", bck_half));
+        void'($value$plusargs("bck_phase=%f", bck_phase));
+        fork
+            forever #(mck_half) mck = ~mck;
+            begin
+                #(bck_phase);
+                forever #(bck_half) bck = ~bck;
+            end
+        join_none
+    end
+
+    longint cycle = 0;
+    logic started = 1'b0;  // set after final reset release; ignore earlier reset-pulse activity
+    always @(posedge mck) cycle <= cycle + 1;
+
+    // ---- stimulus -----------------------------------------------------------
+    localparam int MAX_FRAMES = 32768;
+    logic [23:0] stim [0:MAX_FRAMES*2];
+    int n_frames;
+    int tx_idx = 0;
+
+    // I2S: LRCK low = left, 1 dummy bit, then MSB. LJ: LRCK high = left,
+    // MSB in the first bit after the LRCK edge.
+    task automatic send_slot(input logic is_left, input [23:0] word);
+        if (FORMAT_I2S) begin
+            @(negedge bck);
+            lrck = is_left ? 1'b0 : 1'b1;
+            data = 1'b0;
+            for (int i = 23; i >= 24 - RX_WIDTH; i--) begin
+                @(negedge bck);
+                data = word[i];
+            end
+            for (int i = 0; i < SLOT_BITS - 1 - RX_WIDTH; i++) begin
+                @(negedge bck);
+                data = 1'b0;
+            end
+        end else begin
+            @(negedge bck);
+            lrck = is_left ? 1'b1 : 1'b0;
+            data = word[23];
+            for (int i = 22; i >= 0; i--) begin
+                @(negedge bck);
+                data = word[i];
+            end
+            for (int i = 0; i < 8; i++) begin
+                @(negedge bck);
+                data = 1'b0;
+            end
+        end
+    endtask
+
+    string outdir;
+    initial begin : source
+        string stim_path;
+        if (!$value$plusargs("outdir=%s", outdir)) outdir = "build/bittrue";
+        if (!$value$plusargs("stim=%s", stim_path))
+            stim_path = {outdir, "/stimulus.hex"};
+        $readmemh(stim_path, stim);
+        n_frames = stim[0];
+        forever begin
+            logic [23:0] lword, rword;
+            if (tx_idx < n_frames) begin
+                lword = stim[1 + tx_idx*2];
+                rword = stim[1 + tx_idx*2 + 1];
+            end else begin
+                lword = '0;
+                rword = '0;
+            end
+            send_slot(1'b1, lword);
+            send_slot(1'b0, rword);
+            tx_idx++;
+        end
+    end
+
+    // ---- stage probes ---------------------------------------------------------
+    int fd_rx, fd_fir_in, fd_dsp_in, fd_dsp_out, fd_tx;
+    int n_rx = 0, n_fir_in = 0, n_dsp = 0, n_tx = 0;
+    int x_errors = 0;
+
+    task automatic check_x(input logic [63:0] val, input string what);
+        if (^val === 1'bx) begin
+            x_errors++;
+            if (x_errors <= 5)
+                $display("[BITTRUE] X/Z detected in %s at cycle %0d", what, cycle);
+        end
+    endtask
+
+    // Receiver output: frame_done is a 1-BCK registered pulse, data valid
+    // during that cycle.
+    always @(posedge bck) begin
+        if (started && dut.rx_frame_done) begin
+            check_x({dut.rx_left_data, dut.rx_right_data}, "rx");
+            $fwrite(fd_rx, "%0d %0d %0d\n", n_rx,
+                    $signed(dut.rx_left_data), $signed(dut.rx_right_data));
+            n_rx++;
+        end
+    end
+
+    // FIR input: value shifted into history on frame_done.
+    always @(posedge dut.fir_clk) begin
+        if (started && dut.stage_frame_done_fir) begin
+            check_x({dut.stage_left_in, dut.stage_right_in}, "fir_in");
+            $fwrite(fd_fir_in, "%0d %0d %0d\n", n_fir_in,
+                    $signed(dut.stage_left_in), $signed(dut.stage_right_in));
+            n_fir_in++;
+        end
+    end
+
+    // DSP input + internal state at the update edge (pre-update values),
+    // DSP output one MCK later.
+    logic dsp_out_pending = 1'b0;
+    int dsp_out_idx = 0;
+    always @(posedge mck) begin
+        if (dsp_out_pending) begin
+            check_x({dut.dsp_left_data, dut.dsp_right_data}, "dsp_out");
+            $fwrite(fd_dsp_out, "%0d %0d %0d\n", dsp_out_idx,
+                    $signed(dut.dsp_left_data), $signed(dut.dsp_right_data));
+            dsp_out_pending <= 1'b0;
+        end
+        if (started && dut.dsp_update) begin
+            check_x({dut.dsp_in_left, dut.dsp_in_right}, "dsp_in");
+            check_x({dut.dsp_inst.err_l, dut.dsp_inst.err_r}, "dsp_err");
+            $fwrite(fd_dsp_in, "%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\n",
+                    n_dsp, cycle, dut.stage_bit_cnt,
+                    $signed(dut.dsp_in_left), $signed(dut.dsp_in_right),
+                    $signed(dut.dsp_inst.dither_l), $signed(dut.dsp_inst.dither_r),
+                    $signed(dut.dsp_inst.err_l), $signed(dut.dsp_inst.err_r),
+                    dut.dsp_inst.lfsr_l1, dut.dsp_inst.lfsr_l2,
+                    dut.dsp_inst.lfsr_r1, dut.dsp_inst.lfsr_r2);
+            dsp_out_idx <= n_dsp;
+            dsp_out_pending <= 1'b1;
+            n_dsp++;
+        end
+    end
+
+    // PCM56 serial decoder.
+    logic [15:0] shift_l = '0, shift_r = '0;
+    always @(posedge bck2) shift_l <= {shift_l[14:0], sdo2};
+    always @(posedge bck3) shift_r <= {shift_r[14:0], sdo3};
+    always @(negedge le2) begin
+        if (started && fd_tx != 0) begin
+            #1;
+            check_x({shift_l, shift_r}, "tx");
+            $fwrite(fd_tx, "%0d %0d %0d\n", n_tx,
+                    $signed(shift_l), $signed(shift_r));
+            n_tx++;
+        end
+    end
+
+    // Protocol assertion: LE high for exactly 16 BCK cycles per word.
+    int le_high_cycles = 0;
+    int proto_errors = 0;
+    always @(posedge bck2) begin
+        if (started) begin
+            if (le2) le_high_cycles++;
+            else if (le_high_cycles != 0) begin
+                if (le_high_cycles != 16) begin
+                    proto_errors++;
+                    if (proto_errors <= 5)
+                        $display("[BITTRUE] LE width %0d BCK cycles, expected 16",
+                                 le_high_cycles);
+                end
+                le_high_cycles = 0;
+            end
+        end
+    end
+
+    initial begin
+        // outdir is set by the source initial block at time 0; wait a tick
+        // so the plusarg parse has happened before opening files.
+        #1;
+        fd_rx      = $fopen({outdir, "/rx.txt"}, "w");
+        fd_fir_in  = $fopen({outdir, "/fir_in.txt"}, "w");
+        fd_dsp_in  = $fopen({outdir, "/dsp_in.txt"}, "w");
+        fd_dsp_out = $fopen({outdir, "/dsp_out.txt"}, "w");
+        fd_tx      = $fopen({outdir, "/tx.txt"}, "w");
+        if (!fd_rx || !fd_fir_in || !fd_dsp_in || !fd_dsp_out || !fd_tx)
+            $fatal(1, "[BITTRUE] cannot open dump files under build/bittrue/");
+        // Same reset-edge sequence as os_top_tb (async-reset-dependent state).
+        rst_n = 1'b0;
+        repeat (20) @(posedge mck);
+        rst_n = 1'b1;
+        repeat (20) @(posedge mck);
+        rst_n = 1'b0;
+        repeat (10) @(posedge mck);
+        rst_n = 1'b1;
+        repeat (5) @(posedge mck);
+        started = 1'b1;
+        wait (tx_idx > n_frames + 30);
+        repeat (40) @(posedge dut.clean_frame_done);
+        $fclose(fd_rx); $fclose(fd_fir_in); $fclose(fd_dsp_in);
+        $fclose(fd_dsp_out); $fclose(fd_tx);
+        $display("[BITTRUE] dumped rx=%0d fir_in=%0d dsp=%0d tx=%0d from %0d stimulus frames",
+                 n_rx, n_fir_in, n_dsp, n_tx, n_frames);
+        if (x_errors != 0)
+            $fatal(1, "[BITTRUE] %0d X/Z values detected in stage dumps", x_errors);
+        if (proto_errors != 0)
+            $fatal(1, "[BITTRUE] %0d LE protocol errors", proto_errors);
+        $finish;
+    end
+
+    initial begin
+        #400000000;
+        $fatal(1, "[BITTRUE] timeout (tx_idx=%0d)", tx_idx);
+    end
+endmodule

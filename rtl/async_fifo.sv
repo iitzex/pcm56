@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Asynchronous FIFO (Elastic Buffer for Jitter Reduction)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
@@ -24,7 +25,8 @@ module async_fifo #(
     input  logic                  rd_en,
     output logic [DATA_WIDTH-1:0] dout,
     output logic                  empty,
-    output logic                  almost_empty
+    output logic                  almost_empty,
+    output logic [ADDR_WIDTH:0]   rd_fill_o
 );
 
     localparam int DEPTH = 1 << ADDR_WIDTH;
@@ -87,6 +89,7 @@ module async_fifo #(
 
     // Read-Domain Watermark: almost_empty when fill <= threshold
     wire [ADDR_WIDTH:0] rd_fill = rd_wr_ptr_bin - rd_rd_ptr_bin;
+    assign rd_fill_o = rd_fill;
     always_ff @(posedge rd_clk or posedge rd_rst) begin
         if (rd_rst)
             almost_empty <= 1'b1;

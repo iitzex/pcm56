@@ -1,0 +1,154 @@
+// ==============================================================================
+// PCM56 + ecp5-JTAGG BRAM ILA wrapper (hardware-in-the-loop stage capture)
+//
+// Wraps i2s_top with the ecp5-JTAGG debug/ILA core (sibling repo
+// ../ecp5-JTAGG, rtl/ecp5_jtagg_ila.v) so internal stage values can be
+// captured on the board over dirtyJTAG and compared against the bit-true
+// software model (sim/bittrue/model.py) via sim/hil/ila_capture_to_stage.py.
+//
+// ILA sample sources (CAPTURE_SRC parameter, one 32-bit word per strobe):
+//   0: {dsp_left[15:0], dsp_right[15:0]}        strobe = dsp_update (+1 MCK)
+//   1: {stage_left[23:0], fifo_fill[7:0]}       strobe = frame_done
+//   2: {dsp_in_left[23:0], 5'd0, valid, fill[1:0]} strobe = dsp_update
+// Probe channels (instantaneous, JTCK-synchronized):
+//   ch0 {dsp_left, dsp_right}   ch1 {stage_left, fifo_fill[7:0]}
+//   ch2 {dsp_in_left, flags}    ch3 {stage_right, fifo_fill[7:0]}
+// ILA channels follow at CHANNELS..CHANNELS+2 (status/data/status2);
+// host readout: ../ecp5-JTAGG/host/ila_read.py --channels 4 --out cap.csv
+//
+// NOTE: ecp5-JTAGG is simulation-verified but not yet hardware-validated;
+// first board use must validate the JTAGG readout itself before trusting
+// captured stage values.
+// ==============================================================================
+module pcm56_ila_top #(
+    parameter int FORMAT_I2S  = 1,
+    parameter int ENABLE_OS   = 1,
+    parameter int MCK_PER_BCK = 4,
+    parameter int CAPTURE_SRC = 0,
+    parameter int ILA_DEPTH   = 512,
+    parameter int ILA_POST    = 128,
+    parameter int AUTO_ARM    = 1,  // arm pulse after reset release
+    parameter int AUTO_TRIGGER_SAMPLES = 0  // >0: trigger after N samples
+) (
+    input  logic mck_i,
+    input  logic rst_ni,
+    input  logic lrck_i,
+    input  logic bck_i,
+    input  logic data_i,
+
+    output logic bck2_o,
+    output logic le2_o,
+    output logic sdo2_o,
+    output logic bck3_o,
+    output logic le3_o,
+    output logic sdo3_o,
+
+    input  logic ila_arm_i,      // pulse: (re)arm capture
+    input  logic ila_trigger_i,  // trigger event (sample domain = MCK)
+    output logic ila_frozen_o
+);
+
+    logic [23:0] dbg_stage_left, dbg_stage_right;
+    logic [23:0] dbg_dsp_in_left, dbg_dsp_in_right;
+    logic [15:0] dbg_dsp_left, dbg_dsp_right;
+    logic        dbg_frame_done, dbg_dsp_update, dbg_fifo_valid;
+    logic [10:0] dbg_fifo_fill;
+
+    i2s_top #(
+        .FORMAT_I2S(FORMAT_I2S),
+        .ENABLE_FIFO(1),
+        .ENABLE_OS(ENABLE_OS),
+        .MCK_PER_BCK(MCK_PER_BCK)
+    ) core (
+        .mck_i(mck_i), .rst_ni(rst_ni),
+        .lrck_i(lrck_i), .bck_i(bck_i), .data_i(data_i),
+        .bck2_o(bck2_o), .le2_o(le2_o), .sdo2_o(sdo2_o),
+        .bck3_o(bck3_o), .le3_o(le3_o), .sdo3_o(sdo3_o),
+        .dbg_stage_left_o(dbg_stage_left),
+        .dbg_stage_right_o(dbg_stage_right),
+        .dbg_dsp_in_left_o(dbg_dsp_in_left),
+        .dbg_dsp_in_right_o(dbg_dsp_in_right),
+        .dbg_dsp_left_o(dbg_dsp_left),
+        .dbg_dsp_right_o(dbg_dsp_right),
+        .dbg_frame_done_o(dbg_frame_done),
+        .dbg_dsp_update_o(dbg_dsp_update),
+        .dbg_fifo_fill_o(dbg_fifo_fill),
+        .dbg_fifo_valid_o(dbg_fifo_valid)
+    );
+
+    // Capture strobe/data: register one MCK after the event so the captured
+    // word is the post-update stage value.
+    logic        sample_valid_r = 1'b0;
+    logic [31:0] sample_data_r  = 32'd0;
+    wire         strobe = (CAPTURE_SRC == 1) ? dbg_frame_done : dbg_dsp_update;
+    wire [31:0]  sample_mux =
+        (CAPTURE_SRC == 1) ? {dbg_stage_left, dbg_fifo_fill[7:0]} :
+        (CAPTURE_SRC == 2) ? {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
+                              dbg_fifo_fill[1:0]} :
+                             {dbg_dsp_left, dbg_dsp_right};
+
+    logic strobe_d = 1'b0;
+    always_ff @(posedge mck_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            strobe_d       <= 1'b0;
+            sample_valid_r <= 1'b0;
+            sample_data_r  <= 32'd0;
+        end else begin
+            strobe_d       <= strobe;
+            sample_valid_r <= strobe_d;
+            if (strobe_d)
+                sample_data_r <= sample_mux;  // post-update stage value
+        end
+    end
+
+    wire [31:0] probe0 = {dbg_dsp_left, dbg_dsp_right};
+    wire [31:0] probe1 = {dbg_stage_left, dbg_fifo_fill[7:0]};
+    wire [31:0] probe2 = {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
+                          dbg_fifo_fill[1:0]};
+    wire [31:0] probe3 = {dbg_stage_right, dbg_fifo_fill[7:0]};
+
+    // Auto arm/trigger so the board needs no extra wiring: arm once after
+    // reset release, optionally trigger after AUTO_TRIGGER_SAMPLES samples.
+    // External ila_arm_i / ila_trigger_i still work (ORed).
+    logic [15:0] arm_cnt = 16'd0;
+    logic        auto_arm_r = 1'b0;
+    logic [31:0] sample_cnt = 32'd0;
+    logic        auto_trig_r = 1'b0;
+    always_ff @(posedge mck_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            arm_cnt <= 16'd0;
+            auto_arm_r <= 1'b0;
+            sample_cnt <= 32'd0;
+            auto_trig_r <= 1'b0;
+        end else begin
+            auto_arm_r <= AUTO_ARM && (arm_cnt == 16'd16);
+            if (arm_cnt < 16'd32) arm_cnt <= arm_cnt + 16'd1;
+            auto_trig_r <= 1'b0;
+            if (sample_valid_r) begin
+                sample_cnt <= sample_cnt + 32'd1;
+                if (AUTO_TRIGGER_SAMPLES > 0 &&
+                    sample_cnt == AUTO_TRIGGER_SAMPLES[31:0])
+                    auto_trig_r <= 1'b1;
+            end
+        end
+    end
+
+    ecp5_jtagg_ila #(
+        .CHANNELS(4),
+        .DEPTH(ILA_DEPTH),
+        .POST_LEN(ILA_POST),
+        .PRE_MIN(ILA_POST)
+    ) ila (
+        .probes({probe3, probe2, probe1, probe0}),
+        .clk(mck_i),
+        .reset_n(rst_ni),
+        .arm(ila_arm_i | auto_arm_r),
+        .capture_en(1'b1),
+        .sample_valid(sample_valid_r),
+        .sample_data(sample_data_r),
+        .trigger(ila_trigger_i | auto_trig_r),
+        .ila_triggered(),
+        .ila_frozen(ila_frozen_o)
+    );
+
+endmodule

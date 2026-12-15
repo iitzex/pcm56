@@ -63,13 +63,13 @@ module i2s_tb;
     always #20 mck = ~mck; // 25MHz Master Clock
 
     initial bck = 1'b0;
-    always #50 bck = ~bck; // 10MHz Bit Clock (100ns period)
+    always #80 bck = ~bck; // 64Fs BCK, MCK=256Fs (ratio 4)
 
     // --------------------------------------------------------------------------
     // Pattern Definitions
     // --------------------------------------------------------------------------
-    localparam time CHECK_START_TIME = 165000;
-    localparam int DITHER_TOLERANCE = 2;
+    localparam time CHECK_START_TIME = 280000; // after FIR history fills (24 frames)
+    localparam int DITHER_TOLERANCE = 128; // dither + FIR phase0 DC gain
 
     logic [23:0] left_pattern  = 24'hA5A5F0; // First 16-bit: A5A5 (F0 is truncated)
     logic [23:0] right_pattern = 24'h5A5A3C; // First 16-bit: 5A5A (3C is truncated)
@@ -142,7 +142,7 @@ module i2s_tb;
         data_i2s = 1'b0;
         #1200; // Let POR release and settle
 
-        repeat (30) begin
+        repeat (40) begin
             // Left Channel (lrck_i2s = 0)
             @(negedge bck);
             lrck_i2s = 1'b0;
@@ -162,7 +162,7 @@ module i2s_tb;
         data_lj = 1'b0;
         #1200;
 
-        repeat (30) begin
+        repeat (40) begin
             // Left Channel (lrck_lj = 1)
             @(negedge bck);
             lrck_lj = 1'b1;
@@ -197,23 +197,23 @@ module i2s_tb;
 
     always_ff @(negedge le2_i2s or negedge rst_n) begin
         if (!rst_n) left_latched_i2s <= 16'd0;
-        else if ($time > 18000) left_latched_i2s <= left_shift_i2s;
+        else if ($realtime > 18000) left_latched_i2s <= left_shift_i2s;
     end
 
     always_ff @(negedge le3_i2s or negedge rst_n) begin
         if (!rst_n) right_latched_i2s <= 16'd0;
-        else if ($time > 18000) right_latched_i2s <= right_shift_i2s;
+        else if ($realtime > 18000) right_latched_i2s <= right_shift_i2s;
     end
 
     always @(negedge le2_i2s) begin
         #1;
-        if (rst_n && $time > CHECK_START_TIME)
+        if (rst_n && $realtime > CHECK_START_TIME)
             check_sample("I2S Left", left_latched_i2s, left_pattern[23:8]);
     end
 
     always @(negedge le3_i2s) begin
         #1;
-        if (rst_n && $time > CHECK_START_TIME)
+        if (rst_n && $realtime > CHECK_START_TIME)
             check_sample("I2S Right", right_latched_i2s, right_pattern[23:8]);
     end
 
@@ -233,23 +233,23 @@ module i2s_tb;
 
     always_ff @(negedge le2_lj or negedge rst_n) begin
         if (!rst_n) left_latched_lj <= 16'd0;
-        else if ($time > 18000) left_latched_lj <= left_shift_lj;
+        else if ($realtime > 18000) left_latched_lj <= left_shift_lj;
     end
 
     always_ff @(negedge le3_lj or negedge rst_n) begin
         if (!rst_n) right_latched_lj <= 16'd0;
-        else if ($time > 18000) right_latched_lj <= right_shift_lj;
+        else if ($realtime > 18000) right_latched_lj <= right_shift_lj;
     end
 
     always @(negedge le2_lj) begin
         #1;
-        if (rst_n && $time > CHECK_START_TIME)
+        if (rst_n && $realtime > CHECK_START_TIME)
             check_sample("LJ Left", left_latched_lj, left_pattern[23:8]);
     end
 
     always @(negedge le3_lj) begin
         #1;
-        if (rst_n && $time > CHECK_START_TIME)
+        if (rst_n && $realtime > CHECK_START_TIME)
             check_sample("LJ Right", right_latched_lj, right_pattern[23:8]);
     end
 

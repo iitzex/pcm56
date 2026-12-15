@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Audio DSP Processing Unit (DSP Stage 1 - Parametric Bit-width Precision)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.

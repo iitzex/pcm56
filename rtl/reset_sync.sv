@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Reset Generator with Power-On-Reset (POR) Hold and External Active-Low Input.
 // Reset asserts asynchronously and deasserts synchronously per clock domain.

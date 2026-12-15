@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Double-Flop Input Synchronizers (Metastability Eradication)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.

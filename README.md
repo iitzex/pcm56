@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Build Status](https://img.shields.io/badge/Toolchain-Yosys%20%2F%20nextpnr-blue)](https://yosyshq.net/yosys/)
 
-Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemented in SystemVerilog on Lattice ECP5. Provides a complete clock-domain-isolated DSP pipeline with async FIFO jitter isolation, 2x FIR oversampling with inverse sinc compensation, TPDF dither, and 1st-order noise shaping.
+Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemented in SystemVerilog on Lattice ECP5. Provides a complete clock-domain-isolated DSP pipeline with async FIFO jitter isolation, 2x half-band FIR oversampling, TPDF dither, and 1st-order noise shaping.
 
 ## Features
 
@@ -11,8 +11,8 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
 - **Async BRAM FIFO (1024 depth)** for clock domain crossing — decouples jittery I2S BCK from clean local master clock
   - Write domain: incoming BCK (jittery)
   - Read domain: local MCK (clean, via Amanero)
-  - **Automatic fill-level recentering**: inserts/drops samples at zero-crossing when FIFO approaches full/empty, preventing long-term drift with asynchronous clock sources
-- **31-tap FIR 2x oversampler** with embedded inverse sinc compensation, running on a gated clock shifted away from BCK edges
+  - **Automatic fill-level recentering**: repeats a sample when FIFO approaches empty and drops one (extra mid-frame read) when it approaches full, preventing long-term drift with asynchronous clock sources
+- **47-tap half-band FIR 2x oversampler** (passband -0.13..+0.05 dB to 0.45*Fs, stopband max -36.8 dB from 0.55*Fs; no inverse-sinc compensation, so DAC ZOH droop remains), running on a gated clock shifted away from BCK edges
 - **Audio DSP pipeline**: 24-bit → 16-bit with TPDF dither + 1st-order error-feedback noise shaping
 - **PCM56 serial transmitter** with synchronous clock-enable architecture
 - **Output reclocking**: BCK outputs driven via ODDRX1F + DCCA global clock buffer for low-jitter DAC interface
@@ -48,10 +48,10 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
  │                   ──► bit counter (64-step frame)                        │ │
  │                                                                          │ │
  │  FIFO Recentering:                                                       │ │
- │    almost_full  ──► drop one FIFO read (decrease fill)                   │ │
+ │    almost_full  ──► extra mid-frame read, drop 1 word (decrease fill)                   │ │
  │    almost_empty ──► repeat one FIFO word (increase fill)                 │ │
  │                                                                          │ │
- │  FIR Filter (2x OS, 31-tap polyphase HBF + inv-sinc)                    │ │
+ │  FIR Filter (2x OS, 47-tap polyphase half-band)                        │ │
  │    on gated fir_clk (DCCA CE, shifted off BCK edges)                    │ │
  │                                                                          │ │
  │  Audio DSP: TPDF dither + 1st-order error-feedback noise shaper          │ │
@@ -74,7 +74,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
 - `rtl/i2s_receiver.sv` — I2S / Left-Justified serial audio capture
 - `rtl/input_sync.sv` — Double-flop input synchronizers
 - `rtl/timing_gen.sv` — Clean BCK/LRCK generation from MCK
-- `rtl/oversampler_fir.sv` — 31-tap polyphase FIR with inverse sinc
+- `rtl/oversampler_fir.sv` — 47-tap polyphase half-band FIR (coefficients: sim/design_fir_coeffs.py)
 - `rtl/audio_dsp.sv` — TPDF dither + 1st-order noise shaper
 - `rtl/pcm56_transmitter.sv` — PCM56 serial interface driver
 - `rtl/reset_sync.sv` — Power-on reset with domain-specific deassertion
@@ -93,7 +93,7 @@ The design separates the I2S source domain from the DAC output domain at the asy
 
 Amanero provides both the I2S signal and the local MCK, ensuring clean clock quality without additional PLL cleanup.
 
-The FIFO bridges the two domains via Gray-code pointer CDC. Registered watermarks (`almost_full`/`almost_empty`) drive automatic recentering: when fill approaches overflow/underflow, a single sample is dropped or repeated, preventing audio dropout with asynchronous source clocks.
+The FIFO bridges the two domains via Gray-code pointer CDC. Registered watermarks (`almost_full`/`almost_empty`) drive automatic recentering: when fill approaches overflow, extra words are read and discarded (rate-limited to one per 16 frames, with hysteresis) until the fill returns to half depth; when it approaches underflow, the current word is repeated instead of reading. This keeps the fill bounded with asynchronous source clocks (at the cost of an occasional dropped/repeated sample under sustained rate offset).
 
 ## Toolchain Requirements
 
@@ -138,3 +138,25 @@ make clean
 ## License
 
 MIT. See LICENSE file.
+
+
+## Parameters (i2s_top)
+
+- `FORMAT_I2S` 1=I2S, 0=Left-Justified; `INV_BCK` output BCK polarity.
+- `ENABLE_OS` 2x FIR oversampling; `ENABLE_FIFO` async FIFO isolation.
+- `MCK_PER_BCK` 2/4/8 = MCK 128/256/512Fs.
+- `INVERSE_SINC` 1 = FIR ZOH droop compensation coefficients
+  (passband total -0.21..+0.01 dB, stopband -21.9 dB; default flat
+  passband, stopband -36.8 dB, 20 kHz total -0.98 dB at 44.1 kHz in).
+- `FIFO_PREFILL` frames to prefill before unmute (0 = off).
+- `RX_WIDTH` input word width 16/20/24 (left-justified into 24);
+  `SLOT_BITS` 32 (64Fs BCK) or 24 (48Fs).
+- Clock-loss watchdog mutes to digital zero if no input frame arrives
+  for 4096 MCK cycles (`dbg_mute_o`).
+
+## Verification
+
+`make sim_all` runs the full suite (bit-true stage comparison in
+`sim/bittrue/`, drift/clock sweeps, HIL ILA capture in `sim/hil/`);
+`make sim_soak`, `make sim_mutation`, and `make lint` are separate.
+See `sim/bittrue/README.md`, `sim/hil/README.md`, `docs/commit-plan.md`.

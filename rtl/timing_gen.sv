@@ -1,9 +1,12 @@
+`timescale 1ns/1ps
 // ==============================================================================
 // Local Timing Generator (Clean Master Clock Domain)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
 // Generates jitter-free clean BCK, LRCK, and bit count signals from MCK.
 // ==============================================================================
-module timing_gen (
+module timing_gen #(
+    parameter int MCK_PER_BCK = 4  // MCK/BCK ratio: 2=128Fs, 4=256Fs, 8=512Fs (BCK=64Fs)
+) (
     input  logic       mck_i,
     input  logic       rst_mck_i,
     
@@ -16,12 +19,12 @@ module timing_gen (
     output logic       clean_frame_done_o
 );
 
-    // Assuming mck_i is 256Fs, divide by 4 to get 64Fs clean_bck.
-    localparam logic [1:0] BCK_HALF_DIV = 2'd1;
+    // Divide MCK by MCK_PER_BCK to get 64Fs clean_bck.
+    localparam logic [2:0] BCK_HALF_DIV = (MCK_PER_BCK / 2 - 1);
     localparam logic [5:0] RIGHT_SLOT_END = 6'd31;
     localparam logic [5:0] FRAME_END = 6'd63;
 
-    logic [1:0] clean_bck_div = 2'd0;
+    logic [2:0] clean_bck_div = 3'd0;
 
     wire clean_bck_toggle = (clean_bck_div >= BCK_HALF_DIV);
 
@@ -31,15 +34,15 @@ module timing_gen (
 
     always_ff @(posedge mck_i or posedge rst_mck_i) begin
         if (rst_mck_i) begin
-            clean_bck_div   <= 2'd0;
+            clean_bck_div   <= 3'd0;
             clean_bck_o     <= 1'b0;
             clean_bit_cnt_o <= 6'd0;
             clean_lrck_o    <= 1'b0;
             clean_lrck_d_o  <= 1'b0;
         end else begin
-            // Toggle clean_bck every 2 mck_i cycles (dividing clock by 4)
+            // Toggle clean_bck every MCK_PER_BCK/2 mck_i cycles
             if (clean_bck_toggle) begin
-                clean_bck_div <= 2'd0;
+                clean_bck_div <= 3'd0;
                 clean_bck_o   <= ~clean_bck_o;
 
                 if (clean_bck_pos_ce_o) begin
@@ -50,7 +53,7 @@ module timing_gen (
                     if (clean_bit_cnt_o == FRAME_END)      clean_lrck_o <= 1'b0;
                 end
             end else begin
-                clean_bck_div <= clean_bck_div + 2'd1;
+                clean_bck_div <= clean_bck_div + 3'd1;
             end
         end
     end

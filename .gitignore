@@ -9,3 +9,5 @@
 *.vcd
 abc.history
 build/
+
+__pycache__/

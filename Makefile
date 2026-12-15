@@ -80,7 +80,179 @@ sim:
 	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/i2s_tb.vvp $(RTL_SRC) sim/i2s_tb.sv
 	$(VVP) $(BUILD_DIR)/i2s_tb.vvp
 
-.PHONY: all nos flash flash_nos load load_nos clean sim probe probe_flash reset ofl_info list_all
+# FIR golden model: exact-integer expected outputs generated from the RTL
+# coefficients (also prints per-phase DC gain and frequency response).
+sim_fir:
+	@mkdir -p $(BUILD_DIR)
+	python3 sim/gen_fir_vectors.py $(BUILD_DIR)/fir_vectors.hex
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/fir_golden_tb.vvp rtl/oversampler_fir.sv sim/fir_golden_tb.sv
+	$(VVP) $(BUILD_DIR)/fir_golden_tb.vvp
+
+# Async FIFO unit test: boundaries, watermarks, randomized async scoreboard.
+sim_fifo:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/async_fifo_tb.vvp rtl/async_fifo.sv sim/async_fifo_tb.sv
+	$(VVP) $(BUILD_DIR)/async_fifo_tb.vvp
+
+# Top-level FIFO drift/recentering scenarios (sequence-numbered input).
+sim_drift:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/fifo_drift_tb.vvp $(RTL_SRC) sim/fifo_drift_tb.sv
+	$(VVP) $(BUILD_DIR)/fifo_drift_tb.vvp
+
+# Top-level 2x oversampling: I2S stimulus in, PCM56 serial decoded and
+# compared sample-by-sample against the FIR golden model (+ sine gains).
+sim_os:
+	@mkdir -p $(BUILD_DIR)
+	python3 sim/gen_os_stimulus.py $(BUILD_DIR)/os_stimulus.hex
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/os_top_tb.vvp $(RTL_SRC) sim/os_top_tb.sv
+	$(VVP) $(BUILD_DIR)/os_top_tb.vvp
+	python3 sim/check_os_output.py
+
+# Bit-true stage comparison: dump RTL values at each pipeline stage
+# (rx / FIFO / FIR / DSP state+output / TX serial) and compare exact
+# against the Python model in sim/bittrue/model.py.
+sim_bittrue:
+	@mkdir -p $(BUILD_DIR)/bittrue
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_tb.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_tb.vvp +outdir=$(BUILD_DIR)/bittrue
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue --mode os
+
+# Same stage comparison in NOS mode (FIR bypassed) and Left-Justified format.
+sim_bittrue_nos:
+	@mkdir -p $(BUILD_DIR)/bittrue_nos
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_nos
+	$(IVERILOG) -g2012 -DENABLE_FIFO=1 -DBT_NOS -o $(BUILD_DIR)/stage_dump_nos.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_nos.vvp +outdir=$(BUILD_DIR)/bittrue_nos
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_nos --mode nos
+
+sim_bittrue_lj:
+	@mkdir -p $(BUILD_DIR)/bittrue_lj
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_lj
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_LJ -o $(BUILD_DIR)/stage_dump_lj.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_lj.vvp +outdir=$(BUILD_DIR)/bittrue_lj
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_lj --mode os
+
+sim_bittrue_lj_nos:
+	@mkdir -p $(BUILD_DIR)/bittrue_lj_nos
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_lj_nos
+	$(IVERILOG) -g2012 -DENABLE_FIFO=1 -DBT_NOS -DBT_LJ -o $(BUILD_DIR)/stage_dump_lj_nos.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_lj_nos.vvp +outdir=$(BUILD_DIR)/bittrue_lj_nos
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_lj_nos --mode nos
+
+# Clock-ratio / drift sweep (same stage comparison, different clocks).
+sim_bittrue_512:
+	@mkdir -p $(BUILD_DIR)/bittrue_512
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_512
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_MCK_DIV8 -o $(BUILD_DIR)/stage_dump_512.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_512.vvp +outdir=$(BUILD_DIR)/bittrue_512 +mck_half=10
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_512 --mode os
+
+sim_bittrue_128:
+	@mkdir -p $(BUILD_DIR)/bittrue_128
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_128
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_MCK_DIV2 -o $(BUILD_DIR)/stage_dump_128.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_128.vvp +outdir=$(BUILD_DIR)/bittrue_128 +mck_half=40
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_128 --mode os
+
+sim_bittrue_phase:
+	@mkdir -p $(BUILD_DIR)/bittrue_phase
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_phase
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_phase.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_phase.vvp +outdir=$(BUILD_DIR)/bittrue_phase +bck_phase=37
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_phase --mode os
+
+# Input rate drift: slow input repeats frames, fast input fills the FIFO;
+# fifo stage is checked as sequence integrity (repeat/drop only), all
+# downstream stages remain bit-true exact.
+sim_bittrue_drift_slow:
+	@mkdir -p $(BUILD_DIR)/bittrue_drift_slow
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_drift_slow
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_ds.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_ds.vvp +outdir=$(BUILD_DIR)/bittrue_drift_slow +bck_half=88
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_drift_slow --mode os --drift
+
+sim_bittrue_drift_fast:
+	@mkdir -p $(BUILD_DIR)/bittrue_drift_fast
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_drift_fast
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_df.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_df.vvp +outdir=$(BUILD_DIR)/bittrue_drift_fast +bck_half=72
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_drift_fast --mode os --drift
+
+sim_bittrue_is:
+	@mkdir -p $(BUILD_DIR)/bittrue_is
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_is
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_IS -o $(BUILD_DIR)/stage_dump_is.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_is.vvp +outdir=$(BUILD_DIR)/bittrue_is
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_is --mode os --inverse-sinc
+
+sim_bittrue_prefill:
+	@mkdir -p $(BUILD_DIR)/bittrue_prefill
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_prefill
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_PREFILL -o $(BUILD_DIR)/stage_dump_pf.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_pf.vvp +outdir=$(BUILD_DIR)/bittrue_prefill
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_prefill --mode os
+
+sim_bittrue_slot24:
+	@mkdir -p $(BUILD_DIR)/bittrue_slot24
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_slot24
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_SLOT24_RX20 -o $(BUILD_DIR)/stage_dump_s24.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_s24.vvp +outdir=$(BUILD_DIR)/bittrue_slot24 +bck_half=106.667
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_slot24 --mode os --rx-width 20
+
+# Lint: iverilog -Wall, must be warning-free. (Yosys structural check is
+# covered by synth: "Found and reported 0 problems".)
+lint:
+	@mkdir -p $(BUILD_DIR)
+	@$(IVERILOG) -g2012 -Wall -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/lint.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv 2> $(BUILD_DIR)/lint.log; \
+	if [ -s $(BUILD_DIR)/lint.log ]; then cat $(BUILD_DIR)/lint.log; echo "[LINT] FAIL"; exit 1; fi; \
+	echo "[LINT] PASS: iverilog -Wall clean"
+
+sim_reset:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/reset_tb.vvp $(RTL_SRC) sim/reset_tb.sv
+	$(VVP) $(BUILD_DIR)/reset_tb.vvp
+
+# Long random soak (8000 random frames through the bit-true chain).
+sim_soak:
+	@mkdir -p $(BUILD_DIR)/bittrue_soak
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_soak 8000
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/stage_dump_soak.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_soak.vvp +outdir=$(BUILD_DIR)/bittrue_soak
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_soak --mode os
+
+sim_mutation:
+	IVERILOG="$(IVERILOG)" VVP="$(VVP)" python3 sim/mutation_test.py
+
+sim_mute:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/clock_loss_tb.vvp $(RTL_SRC) sim/clock_loss_tb.sv
+	$(VVP) $(BUILD_DIR)/clock_loss_tb.vvp
+
+# Hardware-in-the-loop: PCM56 + ecp5-JTAGG BRAM ILA capture chain,
+# simulated end to end (TAP model readout -> CSV -> model comparison).
+# On the board, ila_read.py over dirtyJTAG replaces the TAP model.
+JTAGG_DIR := ../ecp5-JTAGG
+sim_hil:
+	@mkdir -p $(BUILD_DIR)/hil
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/hil
+	$(IVERILOG) -g2012 -DSIM -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb.vvp $(RTL_SRC) sim/hil/pcm56_ila_top.sv $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v sim/hil/pcm56_ila_tb.sv
+	$(VVP) $(BUILD_DIR)/pcm56_ila_tb.vvp
+	python3 sim/hil/ila_capture_to_stage.py $(BUILD_DIR)/hil/capture.csv --src 0 --out $(BUILD_DIR)/hil/dsp_out.txt --stimulus $(BUILD_DIR)/hil/stimulus.csv
+
+# Synthesize the ILA wrapper top (JTAGG primitive, no LPF pins needed).
+synth_hil:
+	@mkdir -p $(BUILD_DIR)
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC) sim/hil/pcm56_ila_top.sv; read_verilog $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v; synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
+
+# RTL constants vs design/model constants (coefficient typo guard).
+sim_coeff:
+	python3 sim/check_coeff_drift.py
+
+sim_all: sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_hil sim_coeff
+
+.PHONY: lint synth_hil all nos flash flash_nos load load_nos clean sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)
