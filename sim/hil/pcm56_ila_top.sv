@@ -28,7 +28,7 @@ module pcm56_ila_top #(
     parameter int ILA_DEPTH   = 512,
     parameter int ILA_POST    = 128,
     parameter int AUTO_ARM    = 1,  // arm pulse after reset release
-    parameter int AUTO_TRIGGER_SAMPLES = 0  // >0: trigger after N samples
+    parameter int AUTO_TRIGGER_SAMPLES = 384  // trigger after N samples (0=never; default fills 512-deep ILA pre-trigger)
 ) (
     input  logic mck_i,
     input  logic rst_ni,
@@ -41,11 +41,10 @@ module pcm56_ila_top #(
     output logic sdo2_o,
     output logic bck3_o,
     output logic le3_o,
-    output logic sdo3_o,
+    output logic sdo3_o
 
-    input  logic ila_arm_i,      // pulse: (re)arm capture
-    input  logic ila_trigger_i,  // trigger event (sample domain = MCK)
-    output logic ila_frozen_o
+    // No ila_* board pins: arm/trigger are generated internally
+    // (AUTO_ARM / AUTO_TRIGGER_SAMPLES), frozen state is read over JTAGG.
 );
 
     logic [23:0] dbg_stage_left, dbg_stage_right;
@@ -53,6 +52,8 @@ module pcm56_ila_top #(
     logic [15:0] dbg_dsp_left, dbg_dsp_right;
     logic        dbg_frame_done, dbg_dsp_update, dbg_fifo_valid;
     logic        dbg_mute, dbg_rx_frame_done;
+    logic        ila_frozen_int;
+    logic        dbg_mck_buf;
     logic [10:0] dbg_fifo_fill;
 
     i2s_top #(
@@ -76,7 +77,8 @@ module pcm56_ila_top #(
         .dbg_fifo_fill_o(dbg_fifo_fill),
         .dbg_fifo_valid_o(dbg_fifo_valid),
         .dbg_mute_o(dbg_mute),
-        .dbg_rx_frame_done_o(dbg_rx_frame_done)
+        .dbg_rx_frame_done_o(dbg_rx_frame_done),
+        .dbg_mck_buf_o(dbg_mck_buf)
     );
 
     // Input jitter/drift monitor (CAPTURE_SRC=3): one sample per input
@@ -84,7 +86,7 @@ module pcm56_ila_top #(
     logic        jitter_valid;
     logic [31:0] jitter_sample;
     jitter_monitor jitter_inst (
-        .mck_i(mck_i), .rst_i(!rst_ni),
+        .mck_i(dbg_mck_buf), .rst_i(!rst_ni),  // DCCA-buffered, not raw pin
         .rx_frame_done_i(dbg_rx_frame_done), .bck_i(bck_i),
         .fifo_fill_i(dbg_fifo_fill), .fifo_valid_i(dbg_fifo_valid),
         .mute_i(dbg_mute),
@@ -107,7 +109,7 @@ module pcm56_ila_top #(
                              {dbg_dsp_left, dbg_dsp_right};
 
     logic strobe_d = 1'b0;
-    always_ff @(posedge mck_i or negedge rst_ni) begin
+    always_ff @(posedge dbg_mck_buf or negedge rst_ni) begin
         if (!rst_ni) begin
             strobe_d       <= 1'b0;
             sample_valid_r <= 1'b0;
@@ -128,12 +130,12 @@ module pcm56_ila_top #(
 
     // Auto arm/trigger so the board needs no extra wiring: arm once after
     // reset release, optionally trigger after AUTO_TRIGGER_SAMPLES samples.
-    // External ila_arm_i / ila_trigger_i still work (ORed).
+    // No external arm/trigger pins (they were auto-placed, not in pinmap).
     logic [15:0] arm_cnt = 16'd0;
     logic        auto_arm_r = 1'b0;
     logic [31:0] sample_cnt = 32'd0;
     logic        auto_trig_r = 1'b0;
-    always_ff @(posedge mck_i or negedge rst_ni) begin
+    always_ff @(posedge dbg_mck_buf or negedge rst_ni) begin
         if (!rst_ni) begin
             arm_cnt <= 16'd0;
             auto_arm_r <= 1'b0;
@@ -159,15 +161,15 @@ module pcm56_ila_top #(
         .PRE_MIN(ILA_POST)
     ) ila (
         .probes({probe3, probe2, probe1, probe0}),
-        .clk(mck_i),
+        .clk(dbg_mck_buf),
         .reset_n(rst_ni),
-        .arm(ila_arm_i | auto_arm_r),
+        .arm(auto_arm_r),
         .capture_en(1'b1),
         .sample_valid(sample_valid_r),
         .sample_data(sample_data_r),
-        .trigger(ila_trigger_i | auto_trig_r),
+        .trigger(auto_trig_r),
         .ila_triggered(),
-        .ila_frozen(ila_frozen_o)
+        .ila_frozen(ila_frozen_int)
     );
 
 endmodule

@@ -14,20 +14,17 @@ module pcm56_ila_tb;
     logic lrck = 1'b1;
     logic data = 1'b0;
     wire bck2, le2, sdo2, bck3, le3, sdo3;
-    logic ila_arm = 1'b0;
-    logic ila_trigger = 1'b0;
-    wire ila_frozen;
+    wire ila_frozen = dut.ila_frozen_int;
 
     pcm56_ila_top #(
         .FORMAT_I2S(1), .ENABLE_OS(1), .MCK_PER_BCK(4),
-        .CAPTURE_SRC(0), .ILA_DEPTH(64), .ILA_POST(16)
+        .CAPTURE_SRC(0), .ILA_DEPTH(64), .ILA_POST(16),
+        .AUTO_ARM(1), .AUTO_TRIGGER_SAMPLES(48)
     ) dut (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
-        .bck3_o(bck3), .le3_o(le3), .sdo3_o(sdo3),
-        .ila_arm_i(ila_arm), .ila_trigger_i(ila_trigger),
-        .ila_frozen_o(ila_frozen)
+        .bck3_o(bck3), .le3_o(le3), .sdo3_o(sdo3)
     );
 
     always #20 mck = ~mck;
@@ -115,12 +112,9 @@ module pcm56_ila_tb;
         repeat (10) @(posedge mck);
         rst_n = 1'b1;
         repeat (5) @(posedge mck);
-        @(negedge mck) ila_arm = 1'b1;
-        @(negedge mck) ila_arm = 1'b0;
-        // Let the pipeline fill and capture pre-trigger history, then trigger.
+        // Auto-arm/auto-trigger (AUTO_TRIGGER_SAMPLES=48) freeze the
+        // capture with no external pins, as on the board.
         wait (tx_idx > 120);
-        @(negedge mck) ila_trigger = 1'b1;
-        @(negedge mck) ila_trigger = 1'b0;
         wait (ila_frozen);
         repeat (10) @(posedge mck);
         $display("[HIL] ILA frozen, reading back over JTAGG model");

@@ -49,7 +49,8 @@ module i2s_top #(
     output logic [10:0] dbg_fifo_fill_o,
     output logic        dbg_fifo_valid_o,
     output logic        dbg_mute_o,
-    output logic        dbg_rx_frame_done_o
+    output logic        dbg_rx_frame_done_o,
+    output logic        dbg_mck_buf_o
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
@@ -483,6 +484,7 @@ module i2s_top #(
     assign dbg_fifo_valid_o  = fifo_output_valid;
     assign dbg_mute_o        = mute_active;
     assign dbg_rx_frame_done_o = rx_frame_done;
+    assign dbg_mck_buf_o = mck_buf;
 
 `ifdef SYNTHESIS
     // BCK lookahead: value clean_bck will take two MCK edges from now

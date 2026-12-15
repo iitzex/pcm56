@@ -269,6 +269,8 @@ sim_hil:
 synth_hil:
 	@mkdir -p $(BUILD_DIR)
 	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC) sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv; read_verilog $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v; synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
+	$(NEXTPNR) --25k --package CABGA256 --speed 6 --json $(BUILD_DIR)/pcm56_ila_top.json --textcfg $(BUILD_DIR)/pcm56_ila_top.config --lpf pinmap.lpf --freq 30 --lpf-allow-unconstrained
+	$(ECPPACK) $(BUILD_DIR)/pcm56_ila_top.config $(BUILD_DIR)/pcm56_ila_top.bit
 
 # RTL constants vs design/model constants (coefficient typo guard).
 sim_coeff:

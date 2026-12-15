@@ -32,9 +32,10 @@ make synth_hil   # synthesize wrapper top (JTAGG primitive included)
 ## Run (board)
 
 1. Build/flash `pcm56_ila_top` (P&R with `pinmap.lpf`; JTAGG needs no pins).
-   `ila_arm_i`/`ila_trigger_i` need a source on the board — tie arm to a
-   reset-release pulse and trigger to a button or a chosen event; the
-   wrapper exposes both as ports.
+   Arm/trigger are internal: auto-arm after reset release, auto-trigger
+   after `AUTO_TRIGGER_SAMPLES` samples (default 384, filling the
+   512-deep capture pre-trigger region). No ila_* board pins at all;
+   frozen state is read over JTAGG.
 2. Feed the known stimulus from the I2S source.
 3. Read the capture over dirtyJTAG:
 
@@ -48,9 +49,9 @@ make synth_hil   # synthesize wrapper top (JTAGG primitive included)
 
 - Simulation-verified end to end (capture_len=64 in TB, model comparison
   PASS, max diff 2 LSB16). Wrapper synthesizes and place-and-routes:
-  4298 LUT4, 4 DP16KD (FIFO 3 + ILA 1), 1 JTAGG, timing PASS.
+  1654 LUT4, 4 DP16KD (FIFO 3 + ILA 1), 1 JTAGG, timing PASS.
 - **Not yet hardware-validated**: ecp5-JTAGG itself is still pending
   dirtyJTAG on-board validation, so first board use must validate the
   JTAGG readout (probe channels, status magic) before trusting captures.
 - One 32-bit sample per strobe; capture depth 512 by default
-  (`ILA_DEPTH`), trigger position via `ila_trigger_i`.
+  (`ILA_DEPTH`), trigger via `AUTO_TRIGGER_SAMPLES` (default 384).
