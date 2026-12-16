@@ -2,7 +2,7 @@
 # PCM56x2 Project Makefile (SystemVerilog Edition)
 # ==============================================================================
 TARGET  := i2s_top
-RTL_SRC := rtl/i2s_top.sv rtl/i2s_receiver.sv rtl/audio_dsp.sv rtl/pcm56_transmitter.sv rtl/oversampler_fir.sv rtl/async_fifo.sv rtl/reset_sync.sv rtl/input_sync.sv rtl/timing_gen.sv
+RTL_SRC := rtl/i2s_top.sv rtl/i2s_receiver.sv rtl/audio_dsp.sv rtl/pcm56_transmitter.sv rtl/oversampler_fir.sv rtl/async_fifo.sv rtl/reset_sync.sv rtl/input_sync.sv rtl/timing_gen.sv rtl/calib_regs.sv rtl/dc_block.sv rtl/slip_xfade.sv
 LPF     := pinmap.lpf
 LOG_DIR := logs
 BUILD_DIR := build
@@ -225,6 +225,12 @@ sim_soak:
 sim_mutation:
 	IVERILOG="$(IVERILOG)" VVP="$(VVP)" python3 sim/mutation_test.py
 
+# Software-only compensation modules unit tests (calib/dc/xfade/fir2/dsp).
+sim_sw:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/software_only_tb.vvp rtl/calib_regs.sv rtl/dc_block.sv rtl/slip_xfade.sv rtl/oversampler2_fir.sv rtl/audio_dsp.sv sim/software_only_tb.sv
+	$(VVP) $(BUILD_DIR)/software_only_tb.vvp
+
 sim_mute:
 	@mkdir -p $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/clock_loss_tb.vvp $(RTL_SRC) sim/clock_loss_tb.sv
@@ -276,7 +282,7 @@ synth_hil:
 sim_coeff:
 	python3 sim/check_coeff_drift.py
 
-sim_all: sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
+sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
 
 .PHONY: lint synth_hil all nos flash flash_nos load load_nos clean sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
 

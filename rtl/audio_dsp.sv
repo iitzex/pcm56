@@ -15,6 +15,22 @@
 // - Galois LFSRs run at the full master clock frequency to ensure they are
 //   completely decorrelated from the audio sampling rates.
 // - Saturation logic protects the signal from arithmetic overflow/underflow clipping.
+//
+// Software-only compensation (all defaults neutral = bit-identical):
+// - Sign-offset predistortion: the PCM56 bipolar-zero (major-carry) step
+//   error E makes positive codes sit E/2 high and negative codes E/2 low
+//   (relative). Subtracting sign(x)*off (off = E/2, Q8.8 LSB16) before
+//   quantization cancels the step; the error-feedback loop averages the
+//   sub-LSB residue. off is per-chip/per-channel and must be measured:
+//   a wrong sign doubles the step error instead of cancelling it.
+// - Per-half gain predistortion: x *= (1 + gain/2^20), separate gain for
+//   positive/negative half (unit ~0.954 ppm).
+// - Zero-crossing glitch pulse compensation: on a sign change, subtract
+//   sign(x)*glitch (Q8.8 LSB16) for that one sample, cancelling the
+//   major-carry glitch area in the analog lowpass sense
+//   (glitch_LSB ~ glitch_area / sample_period).
+// - Dither amplitude scale and noise-shaper coefficient (Q8, 256 = 1.0)
+//   for tuning; see docs/software-only.md for measured trade-offs.
 // ==============================================================================
 module audio_dsp #(
     parameter int IN_WIDTH  = 24,
@@ -25,6 +41,21 @@ module audio_dsp #(
     input  logic                 dsp_update_i,
     input  logic [IN_WIDTH-1:0]  left_data_i,
     input  logic [IN_WIDTH-1:0]  right_data_i,
+
+    // Calibration/compensation inputs (rtl/calib_regs.sv); neutral defaults
+    // (en=0, coefficients 0, scales 256) reproduce the original datapath.
+    input  logic                 comp_en_i,
+    input  logic                 glitch_en_i,
+    input  logic signed [15:0]   off_l_i,
+    input  logic signed [15:0]   off_r_i,
+    input  logic signed [15:0]   gain_pos_l_i,
+    input  logic signed [15:0]   gain_neg_l_i,
+    input  logic signed [15:0]   gain_pos_r_i,
+    input  logic signed [15:0]   gain_neg_r_i,
+    input  logic signed [15:0]   glitch_l_i,
+    input  logic signed [15:0]   glitch_r_i,
+    input  logic [8:0]           dither_scale_i,
+    input  logic [8:0]           ns_coeff_i,
 
     output logic [OUT_WIDTH-1:0] left_data_o = '0,
     output logic [OUT_WIDTH-1:0] right_data_o = '0
@@ -70,12 +101,13 @@ module audio_dsp #(
     assign dither_r = $signed({1'b0, lfsr_r1[TRUNC_BITS-1 : 0]}) -
                       $signed({1'b0, lfsr_r2[TRUNC_BITS-1 : 0]});
 
-    // Sign extension of the dither variables to the dynamic range of inputs
+    // Dither amplitude scale (Q8; 256 = unity, exact) and sign extension.
+    // dither is in 24-bit units (1 LSB16 = 256), range +-255.
     logic signed [IN_WIDTH:0] dither_l_ext;
     logic signed [IN_WIDTH:0] dither_r_ext;
-    
-    assign dither_l_ext = {{(IN_WIDTH-TRUNC_BITS){dither_l[TRUNC_BITS]}}, dither_l};
-    assign dither_r_ext = {{(IN_WIDTH-TRUNC_BITS){dither_r[TRUNC_BITS]}}, dither_r};
+
+    assign dither_l_ext = (dither_l * $signed({1'b0, dither_scale_i})) >>> 8;
+    assign dither_r_ext = (dither_r * $signed({1'b0, dither_scale_i})) >>> 8;
 
     // --------------------------------------------------------------------------
     // 1st-Order Error Feedback Noise Shaper
@@ -97,9 +129,69 @@ module audio_dsp #(
     assign x_l = $signed({left_data_i[IN_WIDTH-1], left_data_i});
     assign x_r = $signed({right_data_i[IN_WIDTH-1], right_data_i});
 
-    // 2. Subtract last error (Error Feedback)
-    assign w_l = x_l - err_l;
-    assign w_r = x_r - err_r;
+    // 1b. Compensation predistortion (bypassed when comp_en_i=0).
+    // Q8.8 LSB16 coefficients are numerically equal to 24-bit units
+    // (1 LSB16 = 256 units, Q8.8 value 256 = 1.0 LSB16 = 256 units).
+    logic signed [IN_WIDTH:0] xc_l, xc_r;
+    logic prev_sign_l = 1'b0, prev_sign_r = 1'b0;
+    logic prev_big_l = 1'b0, prev_big_r = 1'b0;  // |prev x| > 2 LSB16
+    logic prev_valid = 1'b0;
+
+    function automatic logic signed [IN_WIDTH:0] compensate(
+        input logic signed [IN_WIDTH:0] x,
+        input logic signed [15:0] off,
+        input logic signed [15:0] gain_pos,
+        input logic signed [15:0] gain_neg,
+        input logic signed [15:0] glitch,
+        input logic prev_sign,
+        input logic crossing);
+        logic signed [15:0] gain;
+        logic signed [IN_WIDTH+16:0] gain_prod;
+        logic [IN_WIDTH:0] abs_x;
+        logic [8:0] off_factor;
+        logic signed [24:0] off_eff;
+        begin
+            gain = x[IN_WIDTH] ? gain_neg : gain_pos;
+            gain_prod = x * gain;
+            // Magnitude gating: sign-offset fades in over |x| 0..16 LSB16.
+            // Below that the code sign is dither-dominated and full comp
+            // is a square wave larger than the signal (model: -90 dBFS
+            // THD +17 dB ungated, neutral gated; docs/software-only.md).
+            abs_x = x[IN_WIDTH] ? -x : x;
+            off_factor = (abs_x >> 4) > 256 ? 9'd256 : (abs_x >> 4);
+            off_eff = (off * $signed({1'b0, off_factor})) >>> 8;
+            compensate = x + (gain_prod >>> 20)
+                         - (x[IN_WIDTH] ? -off_eff : off_eff);
+            if (crossing)
+                compensate = compensate
+                    - (x[IN_WIDTH] ? -$signed({{(IN_WIDTH-15){glitch[15]}}, glitch})
+                                   :  $signed({{(IN_WIDTH-15){glitch[15]}}, glitch}));
+        end
+    endfunction
+
+    // Glitch pulse gated by previous magnitude: at very low level the
+    // input-sign crossing does not track code major-carry events.
+    wire crossing_l = glitch_en_i && prev_valid && prev_big_l &&
+                      (x_l[IN_WIDTH] != prev_sign_l);
+    wire crossing_r = glitch_en_i && prev_valid && prev_big_r &&
+                      (x_r[IN_WIDTH] != prev_sign_r);
+
+    // comp_en gates offset/gain terms, glitch_en gates the crossing pulse;
+    // either alone works, both off is an exact bypass.
+    assign xc_l = (comp_en_i || glitch_en_i) ?
+        compensate(x_l, comp_en_i ? off_l_i : 16'sd0,
+                   comp_en_i ? gain_pos_l_i : 16'sd0,
+                   comp_en_i ? gain_neg_l_i : 16'sd0,
+                   glitch_l_i, prev_sign_l, crossing_l) : x_l;
+    assign xc_r = (comp_en_i || glitch_en_i) ?
+        compensate(x_r, comp_en_i ? off_r_i : 16'sd0,
+                   comp_en_i ? gain_pos_r_i : 16'sd0,
+                   comp_en_i ? gain_neg_r_i : 16'sd0,
+                   glitch_r_i, prev_sign_r, crossing_r) : x_r;
+
+    // 2. Subtract scaled last error (Error Feedback; ns_coeff 256 = unity)
+    assign w_l = xc_l - ((err_l * $signed({1'b0, ns_coeff_i})) >>> 8);
+    assign w_r = xc_r - ((err_r * $signed({1'b0, ns_coeff_i})) >>> 8);
 
     // 3. Add TPDF dither
     assign y_full_l = w_l + dither_l_ext;
@@ -131,11 +223,21 @@ module audio_dsp #(
             right_data_o <= '0;
             err_l        <= '0;
             err_r        <= '0;
+            prev_sign_l  <= 1'b0;
+            prev_sign_r  <= 1'b0;
+            prev_big_l   <= 1'b0;
+            prev_big_r   <= 1'b0;
+            prev_valid   <= 1'b0;
         end else if (dsp_update_i) begin
             left_data_o  <= quantized_l;
             right_data_o <= quantized_r;
             err_l        <= next_err_l;
             err_r        <= next_err_r;
+            prev_sign_l  <= x_l[IN_WIDTH];
+            prev_sign_r  <= x_r[IN_WIDTH];
+            prev_big_l   <= (x_l > 512) || (x_l < -512);
+            prev_big_r   <= (x_r > 512) || (x_r < -512);
+            prev_valid   <= 1'b1;
         end
     end
 

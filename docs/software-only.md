@@ -1,0 +1,116 @@
+# Software-only improvements (no hardware change)
+
+2026-12-16. Everything here is FPGA RTL / firmware-side only: no extra
+chips, no board change. All features default to neutral/off, so the
+default build is bit-identical to the A127 design (verified by the full
+bit-true suite). Compensation coefficients are per-chip/per-channel and
+must come from measurement; the framework ships with zeros.
+
+## What was implemented
+
+| # | Feature | Where | Default |
+|---|---|---|---|
+| 1 | Sign-offset + per-half gain predistortion (INL / major-carry step comp) | `rtl/audio_dsp.sv`, regs 1–6 | off, coeff 0 |
+| 2 | Zero-crossing glitch pulse compensation | `rtl/audio_dsp.sv`, regs 7–8 | off, coeff 0 |
+| 3 | Dither amplitude scale + NS coefficient tuning | `rtl/audio_dsp.sv`, reg 9 | 256/256 = unity |
+| 4 | 4x oversampling stage-2 FIR (module + model only, **not yet integrated** into top/transmitter) | `rtl/oversampler2_fir.sv` | n/a |
+| 5 | FIFO slip crossfade concealment | `rtl/slip_xfade.sv`, reg 10 | off |
+| 6 | DC blocker (dynamic-bias alternative that needs no analog subtraction) | `rtl/dc_block.sv`, reg 11 | off |
+| 7 | Calibration register file (build-time presets; JTAGG write path not yet integrated) | `rtl/calib_regs.sv` | neutral |
+
+Register map and formats are documented in `rtl/calib_regs.sv`.
+Build-time presets: `CALIB_INIT_CTRL`, `CAL_OFF_L_Q8/R`, `CAL_GLITCH_L_Q8/R`,
+`SLIP_XFADE_LOG2`, `DC_BLOCK`. Runtime write port is deliberately
+not exposed at the top (65 IO pins break P&R auto-placement; verified);
+JTAGG-driven writes in the HIL wrapper are future work.
+
+## 4x oversampling (feasibility + stage-2 module; integration pending)
+
+The stage-2 FIR module is implemented and unit-tested, and the cascade
+is quantified in the model below, but OS4 is **not yet wired into
+`i2s_top`/transmitter** — that integration (4 LE windows, dsp_update
+decode, stage timing) is the next stage, pending approval. Design
+intent:
+
+Pure RTL: BCK stays 64Fs (2.8224 MHz at 44.1k in); the two 16-BCK gaps in
+each frame become data windows, giving four continuous 16-bit windows.
+LE goes high 15 BCK / low 1 BCK, falling after the LSB clock and before
+the next MSB (17th) clock, latch spacing exactly 16 BCK. Datasheet
+limits: LE high ≥1 clock, low ≥1 clock (low sits at the minimum;
+`OS4_LE_LOW2=1` makes it 2 BCK for on-board A/B), input clock ≤10 MHz,
+settling 1.5 µs typ vs 5.67 µs sample period at 176.4k. The datasheet
+itself (Second Generation Systems) describes 4x/176.4kHz per channel as
+within settling requirements. Conditions: Fs_in ≤48k (DAC ≤192k),
+MCK ≥256Fs, FIFO clean-clock mode. No Fs detection in RTL — OS_FACTOR
+is a build-time choice; 88.2/96k sources should use OS2, 176.4/192k NOS.
+
+Second stage: 23-tap half-band (88.2→176.4k), passband ripple
+−0.00004..+0.00002 dB, stopband ≥68.2k max −106.4 dB; phase1 is a pure
+5-sample delay, phase0 is 12 MAC steps. Total MAC 88 steps/frame of 256
+MCK cycles. Group delay +62 µs (total ~776 µs).
+
+Expected benefit (model): 1st-order NS in-band noise −8.7 dB, but against
+the PCM56 −96 dB floor the total THD+N gain is ~1.4–1.9 dB; first ZOH
+image moves 68.2k→156.4k and drops ~7 dB before the analog LPF; ZOH
+droop at 20k improves −0.75→−0.18 dB (disable INVERSE_SINC for OS4).
+Glitch rate does not double THD: major carry still occurs twice per
+cycle, modelled glitch area rate +6–22%, THD change within seed noise.
+Risks needing board A/B: LE low at datasheet minimum, LE/SDO
+feedthrough tone moving to 176.4k (LPF attenuates it more), THD spec
+only guaranteed at 44.1k latch rate.
+
+## Model-quantified benefits
+
+Calibrated behavioral model (`sim/software_only_model.py`, 1 kHz, OS2,
+4 seeds, identical DAC instances per variant; coefficients derived
+from each instance's true parameters = perfect-measurement bound).
+Delta THD / THD+N vs baseline in dB (negative = better):
+
+| Variant | 0 dBFS | -20 | -60 | -90 |
+|---|---|---|---|---|
+| sign-offset (exact) | -6.4/-3.2 | -11.8/-3.3 | -2.6/-1.2 | -0.2/+0.2 |
+| sign-offset 0.5x | -3.3/-2.0 | -5.3/-2.2 | -1.4/-0.7 | 0.0/+0.1 |
+| sign-offset 1.5x | -5.1/-2.7 | -4.8/-2.0 | -3.1/-1.3 | -0.1/+0.3 |
+| sign-offset wrong sign | +4.7/+3.7 | +5.9/+4.2 | +2.6/+1.6 | -0.1/-0.1 |
+| + per-half gain | -5.8/-3.0 | -11.9/-3.3 | -2.7/-1.2 | -0.2/+0.2 |
+| glitch pulse (exact) | -0.1/-0.1 | -0.4/-0.2 | -0.1/0.0 | 0.0/0.0 |
+| all comp | -5.9/-3.0 | -15.6/-3.4 | -2.8/-1.2 | -0.2/+0.2 |
+| dither 0.5x | -0.1/-0.7 | 0.0/-1.0 | 0.0/-1.0 | +4.6/-1.9 |
+| dither 1.5x | 0.0/+1.0 | +0.1/+1.3 | 0.0/+1.2 | -2.0/+2.1 |
+| NS coeff 0.75 | 0.0/-0.2 | 0.0/-0.2 | 0.0/-0.2 | +0.3/-0.4 |
+| OS4 cascade (model) | -0.1/-1.4 | 0.0/-1.9 | -0.1/-2.0 | -1.5/-5.2 |
+
+Baseline THD/THD+N: -96.6/-94.9, -78.7/-76.2, -38.9/-36.2, -21.2/-8.2.
+Model off coefficients (E/2): -0.05..+1.24 LSB16 per instance;
+glitch amplitude 0.64 LSB16 at 88.2k.
+
+Verdicts:
+- **Sign-offset comp is the big win** (THD -6..-12 dB at 0/-20 dBFS)
+  *if* the coefficient is measured per chip. +-50% error still helps;
+  wrong sign hurts (+4..+6 dB). Magnitude gating (fade-in 0..16 LSB16)
+  is essential: ungated, -90 dBFS THD worsens +17 dB (comp becomes a
+  square wave larger than the signal, code sign is dither-dominated).
+- Per-half gain adds ~nothing beyond sign-offset in this model.
+- Glitch pulse comp: <=0.4 dB — framework only, keep off unless
+  measurement shows a larger glitch than modelled.
+- Dither 0.5x trades +4.6 dB THD at -90 (idle tones) for ~1 dB
+  THD+N; unity stays default. NS coeff tuning is noise-level.
+- DC blocker: prevents DC-induced clipping (model: -40 dBFS DC +
+  FS sine THD -49.9 dB without). Note DC bias *improves* low-level
+  THD in the model (-60 dBFS THD -58 vs -38.9, operating point moved
+  off major carry) — the blocker is headroom insurance, default off.
+- Slip crossfade (16 frames): click metric max|d2| 0.071 -> 0.022 FS
+  (-10 dB) for a 1-sample repeat at 1 kHz/-6 dBFS; 32/64-frame fades
+  diverge (linear extrapolation), so length is clamped to 16.
+- OS4 model THD+N gain 1.4-2.0 dB (5.2 dB at -90), THD unchanged.
+
+## Honest limits
+
+- Compensation gains (items 1–2) exist only if coefficients match the
+  actual chips; wrong sign/magnitude makes THD worse. They are a
+  framework for after measurement, not a blind improvement.
+- THD numbers are from the calibrated behavioral model
+  (research-notes/pcm56-jtagg-soft-verify.md), not bench measurement.
+- OS4 LE timing and feedthrough need on-board verification.
+- JTAGG write path is simulation-verified only, like the rest of
+  ecp5-JTAGG (dirtyJTAG readout not yet hardware-validated).

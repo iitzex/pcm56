@@ -13,6 +13,15 @@ module i2s_top #(
     parameter int FIFO_PREFILL= 0, // frames to prefill before unmute (0=off)
     parameter int RX_WIDTH    = 24, // input word width (16/20/24), left-justified into 24
     parameter int SLOT_BITS   = 32, // input slot bits (32=64Fs BCK, 24=48Fs)
+    // Software-only compensation framework (rtl/calib_regs.sv). All
+    // defaults neutral: datapath bit-identical to the pre-calib design.
+    parameter int CALIB_INIT_CTRL= 0, // bit0 comp,1 glitch,2 xfade,3 dc
+    parameter int CAL_OFF_L_Q8   = 0, // sign-offset preset, Q8.8 LSB16
+    parameter int CAL_OFF_R_Q8   = 0,
+    parameter int CAL_GLITCH_L_Q8= 0, // zero-crossing pulse preset Q8.8
+    parameter int CAL_GLITCH_R_Q8= 0,
+    parameter int SLIP_XFADE_LOG2= 0, // >0: enable slip crossfade, 2^n frames
+    parameter int DC_BLOCK       = 0, // 1: enable DC blocker at reset
 `ifdef ENABLE_OS
     parameter int ENABLE_OS  = 1
 `else
@@ -51,6 +60,11 @@ module i2s_top #(
     output logic        dbg_mute_o,
     output logic        dbg_rx_frame_done_o,
     output logic        dbg_mck_buf_o
+    // NOTE: calibration coefficients are build-time presets only for now
+    // (CAL_* parameters). A runtime write port is not exposed at the top:
+    // 65 extra IO pins break P&R auto-placement, and the JTAGG write path
+    // in the HIL wrapper is not implemented yet. calib_regs keeps its
+    // write port internally for that future integration.
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
@@ -364,6 +378,127 @@ module i2s_top #(
         end
     endgenerate
 
+    // --------------------------------------------------------------------------
+    // 4b. Calibration registers + software-only input conditioning
+    // (DC blocker -> slip crossfade; both bypass-exact when disabled)
+    // --------------------------------------------------------------------------
+    localparam int CALIB_CTRL_INIT =
+        CALIB_INIT_CTRL | (SLIP_XFADE_LOG2 != 0 ? 4 : 0) |
+        (DC_BLOCK != 0 ? 8 : 0);
+
+    logic        cal_comp_en, cal_glitch_en, cal_xfade_en, cal_dc_en;
+    logic signed [15:0] cal_off_l, cal_off_r;
+    logic signed [15:0] cal_gain_pos_l, cal_gain_neg_l;
+    logic signed [15:0] cal_gain_pos_r, cal_gain_neg_r;
+    logic signed [15:0] cal_glitch_l, cal_glitch_r;
+    logic [8:0]  cal_dither_scale, cal_ns_coeff;
+    logic [2:0]  cal_xfade_log2;
+    logic [4:0]  cal_dc_shift;
+
+    calib_regs #(
+        .INIT_CTRL(CALIB_CTRL_INIT),
+        .INIT_OFF_L(CAL_OFF_L_Q8),
+        .INIT_OFF_R(CAL_OFF_R_Q8),
+        .INIT_GLITCH_L(CAL_GLITCH_L_Q8),
+        .INIT_GLITCH_R(CAL_GLITCH_R_Q8),
+        .INIT_XFADE_LOG2(SLIP_XFADE_LOG2)
+    ) calib_inst (
+        .clk_i(stage_clk),
+        .rst_i(active_rst),
+        .we_i(1'b0),
+        .addr_i(4'd0),
+        .data_i(24'd0),
+        .rd_addr_i(4'd0),
+        .rdata_o(),
+        .comp_en_o(cal_comp_en),
+        .glitch_en_o(cal_glitch_en),
+        .xfade_en_o(cal_xfade_en),
+        .dc_en_o(cal_dc_en),
+        .off_l_o(cal_off_l),
+        .off_r_o(cal_off_r),
+        .gain_pos_l_o(cal_gain_pos_l),
+        .gain_neg_l_o(cal_gain_neg_l),
+        .gain_pos_r_o(cal_gain_pos_r),
+        .gain_neg_r_o(cal_gain_neg_r),
+        .glitch_l_o(cal_glitch_l),
+        .glitch_r_o(cal_glitch_r),
+        .dither_scale_o(cal_dither_scale),
+        .ns_coeff_o(cal_ns_coeff),
+        .xfade_log2_o(cal_xfade_log2),
+        .dc_shift_o(cal_dc_shift)
+    );
+
+    // Slip event for crossfade: repeat/drop are known at the end of the
+    // frame before the jump, so register slip_next at clean_frame_done and
+    // present it during the slipped frame. The conditioning state update
+    // pulse (cond_update) is placed at bit_cnt 0 pos_ce, after the FIR has
+    // sampled the combinational conditioned input (frame_trigger cycle)
+    // and before NOS samples the registered copy at frame end.
+    logic drop_pending = 1'b0;
+    logic slip_next = 1'b0;
+    wire cond_update = USE_FIFO ?
+        (clean_bck_pos_ce && (clean_bit_cnt == 6'd0) && fifo_output_valid) :
+        rx_frame_done;
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            drop_pending <= 1'b0;
+            slip_next    <= 1'b0;
+        end else begin
+            if (fifo_drop)
+                drop_pending <= 1'b1;
+            else if (clean_frame_done)
+                drop_pending <= 1'b0;
+            if (clean_frame_done)
+                slip_next <= fifo_repeat || drop_pending;
+            else if (cond_update)
+                slip_next <= 1'b0;
+        end
+    end
+    wire slip_event = USE_FIFO && slip_next;
+
+    logic [23:0] dc_left, dc_right;
+    dc_block dc_block_inst (
+        .clk_i(stage_clk),
+        .rst_i(active_rst),
+        .update_i(cond_update),
+        .en_i(cal_dc_en),
+        .shift_i(cal_dc_shift),
+        .left_data_i(stage_left_in),
+        .right_data_i(stage_right_in),
+        .left_data_o(dc_left),
+        .right_data_o(dc_right)
+    );
+
+    logic [23:0] cond_left, cond_right;
+    slip_xfade slip_xfade_inst (
+        .clk_i(stage_clk),
+        .rst_i(active_rst),
+        .update_i(cond_update),
+        .slip_i(slip_event),
+        .en_i(cal_xfade_en),
+        .log2_len_i(cal_xfade_log2),
+        .left_data_i(dc_left),
+        .right_data_i(dc_right),
+        .left_data_o(cond_left),
+        .right_data_o(cond_right)
+    );
+
+    // Registered conditioned frame for the NOS path (sampled at frame
+    // end, after the conditioning state has advanced). The FIR samples
+    // the combinational value at its frame_trigger edge instead.
+    logic [23:0] cond_left_r = '0, cond_right_r = '0;
+    always_ff @(posedge stage_clk or posedge active_rst) begin
+        if (active_rst) begin
+            cond_left_r  <= '0;
+            cond_right_r <= '0;
+        end else if (cond_update) begin
+            cond_left_r  <= cond_left;
+            cond_right_r <= cond_right;
+        end
+    end
+    wire [23:0] cond_nos_left  = USE_FIFO ? cond_left_r  : cond_left;
+    wire [23:0] cond_nos_right = USE_FIFO ? cond_right_r : cond_right;
+
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 127-Tap Half-Band)
     // MCK-rate MAC burst after frame arrival, quiet for the rest of frame
     logic [23:0] os_left_data;
@@ -378,8 +513,8 @@ module i2s_top #(
         .clk_en_i(1'b1),
         .frame_done_i(stage_frame_done_fir),
         .bit_cnt_i(stage_bit_cnt),
-        .left_data_i(stage_left_in),
-        .right_data_i(stage_right_in),
+        .left_data_i(cond_left),
+        .right_data_i(cond_right),
         .left_data_o(os_left_data),
         .right_data_o(os_right_data)
     );
@@ -394,9 +529,9 @@ module i2s_top #(
     // the input clock/source is lost.
     wire mute_now = (USE_FIFO && !fifo_primed) || mute_active;
     assign dsp_in_left  = mute_now ? 24'd0 :
-                          USE_OS ? os_left_data  : stage_left_in;
+                          USE_OS ? os_left_data  : cond_nos_left;
     assign dsp_in_right = mute_now ? 24'd0 :
-                          USE_OS ? os_right_data : stage_right_in;
+                          USE_OS ? os_right_data : cond_nos_right;
     assign dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
@@ -409,6 +544,18 @@ module i2s_top #(
         .dsp_update_i(dsp_update),
         .left_data_i(dsp_in_left),
         .right_data_i(dsp_in_right),
+        .comp_en_i(cal_comp_en),
+        .glitch_en_i(cal_glitch_en),
+        .off_l_i(cal_off_l),
+        .off_r_i(cal_off_r),
+        .gain_pos_l_i(cal_gain_pos_l),
+        .gain_neg_l_i(cal_gain_neg_l),
+        .gain_pos_r_i(cal_gain_pos_r),
+        .gain_neg_r_i(cal_gain_neg_r),
+        .glitch_l_i(cal_glitch_l),
+        .glitch_r_i(cal_glitch_r),
+        .dither_scale_i(cal_dither_scale),
+        .ns_coeff_i(cal_ns_coeff),
         .left_data_o(dsp_left_data),
         .right_data_o(dsp_right_data)
     );
