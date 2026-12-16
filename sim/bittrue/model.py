@@ -63,7 +63,8 @@ def lfsr_step(state, width, poly):
 
 
 class DspModel:
-    """TPDF dither + error-feedback noise shaping, 24 -> 16 bit.
+    """Soft 2nd-order NS (307/-77 Q8) + HPDF dither, 24 -> 16 bit.
+    Mirrors rtl/audio_dsp.sv ns2_en=1 default (NS2_HPDF=1).
 
     The LFSRs free-run at MCK in hardware, so the dither value at each
     dsp_update depends on how many MCK cycles elapsed. Call advance(cycles)
@@ -75,6 +76,10 @@ class DspModel:
         self.state = {k: seed for k, (_, _, seed) in LFSRS.items()}
         self.err_l = 0
         self.err_r = 0
+        self.err2_l = 0
+        self.err2_r = 0
+        self.prev_rpdf_l = 0
+        self.prev_rpdf_r = 0
 
     def set_lfsr_state(self, l1, l2, r1, r2):
         self.state = {"l1": l1, "l2": l2, "r1": r1, "r2": r2}
@@ -89,13 +94,14 @@ class DspModel:
                 self.state[k] = lfsr_step(self.state[k], width, poly)
 
     def dither(self):
+        # HPDF: ((rpdf - prev_rpdf) * 181) >> 8, 24-bit units
         mask = (1 << TRUNC_BITS) - 1
-        dl = (self.state["l1"] & mask) - (self.state["l2"] & mask)
-        dr = (self.state["r1"] & mask) - (self.state["r2"] & mask)
+        dl = (((self.state["l1"] & mask) - self.prev_rpdf_l) * 181) >> 8
+        dr = (((self.state["r1"] & mask) - self.prev_rpdf_r) * 181) >> 8
         return dl, dr
 
-    def _channel(self, x, err, dither):
-        w = x - err
+    def _channel(self, x, err, err2, dither):
+        w = x - ((307 * err - 77 * err2) >> 8)
         y = w + dither
         sat = max(MIN24, min(MAX24, y))
         q = sat >> TRUNC_BITS                 # arithmetic shift, as RTL slice
@@ -103,7 +109,12 @@ class DspModel:
         return q, next_err
 
     def push(self, left, right):
+        mask = (1 << TRUNC_BITS) - 1
         dl, dr = self.dither()
-        ql, self.err_l = self._channel(left, self.err_l, dl)
-        qr, self.err_r = self._channel(right, self.err_r, dr)
+        ql, next_l = self._channel(left, self.err_l, self.err2_l, dl)
+        qr, next_r = self._channel(right, self.err_r, self.err2_r, dr)
+        self.err2_l, self.err_l = self.err_l, next_l
+        self.err2_r, self.err_r = self.err_r, next_r
+        self.prev_rpdf_l = self.state["l1"] & mask
+        self.prev_rpdf_r = self.state["r1"] & mask
         return ql, qr

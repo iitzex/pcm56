@@ -2,7 +2,7 @@
 # PCM56x2 Project Makefile (SystemVerilog Edition)
 # ==============================================================================
 TARGET  := i2s_top
-RTL_SRC := rtl/i2s_top.sv rtl/i2s_receiver.sv rtl/audio_dsp.sv rtl/pcm56_transmitter.sv rtl/oversampler_fir.sv rtl/async_fifo.sv rtl/reset_sync.sv rtl/input_sync.sv rtl/timing_gen.sv rtl/calib_regs.sv rtl/dc_block.sv rtl/slip_xfade.sv
+RTL_SRC := rtl/i2s_top.sv rtl/i2s_receiver.sv rtl/audio_dsp.sv rtl/pcm56_transmitter.sv rtl/oversampler_fir.sv rtl/oversampler2_fir.sv rtl/async_fifo.sv rtl/reset_sync.sv rtl/input_sync.sv rtl/timing_gen.sv rtl/calib_regs.sv rtl/dc_block.sv rtl/slip_xfade.sv
 LPF     := pinmap.lpf
 LOG_DIR := logs
 BUILD_DIR := build
@@ -48,6 +48,22 @@ $(BUILD_DIR)/$(TARGET)_nos.bit: $(BUILD_DIR)/$(TARGET)_nos.config
 	$(ECPPACK) --compress --svf $(BUILD_DIR)/$(TARGET)_nos.svf $< $@
 
 # ==============================================================================
+# OS4 模式目標：4x Oversampling (Fs_in<=48k, MCK>=256Fs, FIFO clean-clock)
+# ==============================================================================
+os4: $(BUILD_DIR)/$(TARGET)_os4.bit
+
+$(BUILD_DIR)/$(TARGET)_os4.json: $(RTL_SRC)
+	@mkdir -p $(BUILD_DIR)
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4=1 -p "read_verilog -sv $(RTL_SRC); synth_ecp5 -top $(TARGET) -json $@"
+
+$(BUILD_DIR)/$(TARGET)_os4.config: $(BUILD_DIR)/$(TARGET)_os4.json $(LPF)
+	$(NEXTPNR) $(DEVICE) --package $(PACKAGE) --speed $(SPEED) \
+		--json $< --textcfg $@ --lpf $(LPF) --freq $(FREQ) --lpf-allow-unconstrained
+
+$(BUILD_DIR)/$(TARGET)_os4.bit: $(BUILD_DIR)/$(TARGET)_os4.config
+	$(ECPPACK) --compress --svf $(BUILD_DIR)/$(TARGET)_os4.svf $< $@
+
+# ==============================================================================
 # 通用規則
 # ==============================================================================
 $(BUILD_DIR)/$(TARGET)_out.config: $(BUILD_DIR)/$(TARGET).json $(LPF)
@@ -66,10 +82,16 @@ flash: $(BUILD_DIR)/$(TARGET).bit
 flash_nos: $(BUILD_DIR)/$(TARGET)_nos.bit
 	$(OFL) -r -f $(BUILD_DIR)/$(TARGET)_nos.bit
 
+flash_os4: $(BUILD_DIR)/$(TARGET)_os4.bit
+	$(OFL) -r -f $(BUILD_DIR)/$(TARGET)_os4.bit
+
 load: $(BUILD_DIR)/$(TARGET).bit
 	$(OFL) -m $<
 
 load_nos: $(BUILD_DIR)/$(TARGET)_nos.bit
+	$(OFL) -m $<
+
+load_os4: $(BUILD_DIR)/$(TARGET)_os4.bit
 	$(OFL) -m $<
 
 clean:
@@ -108,6 +130,30 @@ sim_os:
 	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/os_top_tb.vvp $(RTL_SRC) sim/os_top_tb.sv
 	$(VVP) $(BUILD_DIR)/os_top_tb.vvp
 	python3 sim/check_os_output.py
+
+# Top-level 4x oversampling: protocol checks (4 LE windows/frame, LE
+# high 15 / low 1 BCK, fall after LSB clock before next MSB clock,
+# dsp_update phases) + decoded stream vs stage1+stage2 cascade golden.
+sim_os4:
+	@mkdir -p $(BUILD_DIR)
+	python3 sim/gen_os_stimulus.py $(BUILD_DIR)/os_stimulus.hex
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -o $(BUILD_DIR)/os4_top_tb.vvp $(RTL_SRC) sim/os4_top_tb.sv
+	$(VVP) $(BUILD_DIR)/os4_top_tb.vvp
+	python3 sim/check_os4_output.py
+
+sim_os4_512:
+	@mkdir -p $(BUILD_DIR)
+	python3 sim/gen_os_stimulus.py $(BUILD_DIR)/os_stimulus.hex
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4_TB_512 -o $(BUILD_DIR)/os4_top_tb_512.vvp $(RTL_SRC) sim/os4_top_tb.sv
+	$(VVP) $(BUILD_DIR)/os4_top_tb_512.vvp
+	python3 sim/check_os4_output.py
+
+sim_os4_lj:
+	@mkdir -p $(BUILD_DIR)
+	python3 sim/gen_os_stimulus.py $(BUILD_DIR)/os_stimulus.hex
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4_TB_LJ -o $(BUILD_DIR)/os4_top_tb_lj.vvp $(RTL_SRC) sim/os4_top_tb.sv
+	$(VVP) $(BUILD_DIR)/os4_top_tb_lj.vvp
+	python3 sim/check_os4_output.py
 
 # Bit-true stage comparison: dump RTL values at each pipeline stage
 # (rx / FIFO / FIR / DSP state+output / TX serial) and compare exact
@@ -284,7 +330,7 @@ sim_coeff:
 
 sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
 
-.PHONY: lint synth_hil all nos flash flash_nos load load_nos clean sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
+.PHONY: lint synth_hil all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)

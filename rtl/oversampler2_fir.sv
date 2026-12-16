@@ -10,12 +10,14 @@
 //
 // Polyphase: phase 1 is the half-band center tap = input delayed 5 samples;
 // phase 0 is 12 MAC steps. Per input sample (trigger_i pulse, input held
-// stable that cycle) the output sequence is phase1 then phase0:
+// stable that cycle) the raw output register presents phase1 then phase0:
 //   - at the trigger edge, output <= history[4] (pre-shift) = x[m-5]
 //   - ~13 MCK cycles later, output <= phase0 MAC result
-// Downstream (audio_dsp) samples phase1 one BCK after the trigger and
-// phase0 fifteen BCK after, matching i2s_top OS4 dsp_update decode
-// (bit_cnt 1/17/33/49 with triggers at bit_cnt 0/32 pos_ce).
+// WARNING: that raw order is NOT stream order. As with stage 1,
+// y[2m] = phase0(m) comes before y[2m+1] = phase1(m); sampling the raw
+// register phase1-first swaps every adjacent pair. i2s_top OS4 holds
+// phase1 for one output slot and muxes it in after phase0 (dsp_update
+// bit_cnt 1/17/33/49, triggers at bit_cnt 0/32 pos_ce; see i2s_top).
 // ==============================================================================
 module oversampler2_fir #(
     parameter int WIDTH = 24

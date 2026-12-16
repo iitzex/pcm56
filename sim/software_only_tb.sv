@@ -36,7 +36,7 @@ module software_only_tb;
         .gain_pos_l_o(cal_gpl), .gain_neg_l_o(cal_gnl),
         .gain_pos_r_o(cal_gpr), .gain_neg_r_o(cal_gnr),
         .glitch_l_o(cal_gl_l), .glitch_r_o(cal_gl_r),
-        .dither_scale_o(cal_dscale), .ns_coeff_o(cal_ns),
+        .dither_scale_o(cal_dscale), .ns_coeff_o(cal_ns), .ns2_en_o(),
         .xfade_log2_o(cal_xlog2), .dc_shift_o(cal_dcshift)
     );
 
@@ -89,6 +89,7 @@ module software_only_tb;
         .glitch_l_i(dsp_glitch), .glitch_r_i(dsp_glitch),
         .dither_scale_i(9'd0),          // dither off: deterministic checks
         .ns_coeff_i(9'd0),              // NS off: no error feedback
+        .ns2_en_i(1'b0),
         .left_data_o(dsp_out_l), .right_data_o(dsp_out_r)
     );
 

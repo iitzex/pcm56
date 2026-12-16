@@ -133,6 +133,8 @@ def main():
     first = dsp_rows[0]
     dsp.set_lfsr_state(first[9], first[10], first[11], first[12])
     dsp.err_l, dsp.err_r = first[7], first[8]
+    dsp.err2_l, dsp.err2_r = first[13], first[14]
+    dsp.prev_rpdf_l, dsp.prev_rpdf_r = first[15], first[16]
     exp_out, exp_state = [], []
     prev_cycle = first[1]
     for row in dsp_rows:

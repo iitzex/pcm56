@@ -22,6 +22,23 @@ module i2s_top #(
     parameter int CAL_GLITCH_R_Q8= 0,
     parameter int SLIP_XFADE_LOG2= 0, // >0: enable slip crossfade, 2^n frames
     parameter int DC_BLOCK       = 0, // 1: enable DC blocker at reset
+    parameter int NS2_HPDF       = 1, // 1: soft 2nd-order NS + HPDF dither (default; +1..2.5dB SINAD model)
+    // Oversampling factor: 0 = legacy (ENABLE_OS ? 2 : 1), 1 = NOS,
+    // 2 = OS2, 4 = OS4 (A127 + 23-tap stage-2, four 16-BCK windows at
+    // the same 64Fs BCK, DAC latch rate 4*Fs_in). OS4 requires
+    // ENABLE_FIFO=1 (clean-clock timing) and MCK_PER_BCK>=4 (MCK>=256Fs;
+    // 128Fs cannot schedule the stage-1 MAC), and is a build-time choice
+    // for Fs_in<=48k only (DAC<=192k): there is no Fs detection in RTL,
+    // use OS2 for 88.2/96k sources and NOS for 176.4/192k. INVERSE_SINC
+    // is forced off in OS4 (ZOH droop at 20k is only ~-0.18 dB there;
+    // the inverse-sinc coefficient set would over-boost).
+    // `ifdef OS4 makes OS4 the parameter default for Makefile builds.
+`ifdef OS4
+    parameter int OS_FACTOR  = 4,
+`else
+    parameter int OS_FACTOR  = 0,
+`endif
+    parameter int OS4_LE_LOW2= 0, // OS4: LE low 2 BCK instead of 1 (A/B)
 `ifdef ENABLE_OS
     parameter int ENABLE_OS  = 1
 `else
@@ -68,7 +85,29 @@ module i2s_top #(
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
-    localparam logic USE_OS   = (ENABLE_OS != 0);
+    localparam int OS_FACTOR_EFF = (OS_FACTOR == 0) ?
+                                   (ENABLE_OS ? 2 : 1) : OS_FACTOR;
+    localparam logic USE_OS   = (OS_FACTOR_EFF >= 2);
+    localparam logic USE_OS4  = (OS_FACTOR_EFF == 4);
+
+    // Unsupported combinations fail elaboration rather than silently
+    // falling back: OS4 timing (stage-2 triggers, four dsp_update
+    // phases, transmitter windows) is decoded from the clean-clock
+    // bit_cnt, so it needs the FIFO; at MCK_PER_BCK=2 (128Fs) the
+    // stage-1 phase-0 MAC (~65 MCK) overruns the half frame (64 MCK)
+    // and the bit_cnt-32 stage-2 trigger would capture a stale sample.
+    generate
+        if (OS_FACTOR_EFF != 1 && OS_FACTOR_EFF != 2 &&
+            OS_FACTOR_EFF != 4) begin : gen_os_factor_guard
+            os_factor_must_be_1_2_or_4 u_guard ();
+        end
+        if (USE_OS4 && !ENABLE_FIFO) begin : gen_os4_fifo_guard
+            os4_requires_enable_fifo u_guard ();
+        end
+        if (USE_OS4 && MCK_PER_BCK < 4) begin : gen_os4_mck_guard
+            os4_requires_mck_per_bck_ge_4 u_guard ();
+        end
+    endgenerate
 
     // --------------------------------------------------------------------------
     // 1. Reset & Clock Domain Synchronization
@@ -394,6 +433,7 @@ module i2s_top #(
     logic [8:0]  cal_dither_scale, cal_ns_coeff;
     logic [2:0]  cal_xfade_log2;
     logic [4:0]  cal_dc_shift;
+    logic        cal_ns2_en;
 
     calib_regs #(
         .INIT_CTRL(CALIB_CTRL_INIT),
@@ -401,7 +441,8 @@ module i2s_top #(
         .INIT_OFF_R(CAL_OFF_R_Q8),
         .INIT_GLITCH_L(CAL_GLITCH_L_Q8),
         .INIT_GLITCH_R(CAL_GLITCH_R_Q8),
-        .INIT_XFADE_LOG2(SLIP_XFADE_LOG2)
+        .INIT_XFADE_LOG2(SLIP_XFADE_LOG2),
+        .INIT_NS2(NS2_HPDF)
     ) calib_inst (
         .clk_i(stage_clk),
         .rst_i(active_rst),
@@ -425,7 +466,8 @@ module i2s_top #(
         .dither_scale_o(cal_dither_scale),
         .ns_coeff_o(cal_ns_coeff),
         .xfade_log2_o(cal_xfade_log2),
-        .dc_shift_o(cal_dc_shift)
+        .dc_shift_o(cal_dc_shift),
+        .ns2_en_o(cal_ns2_en)
     );
 
     // Slip event for crossfade: repeat/drop are known at the end of the
@@ -506,7 +548,8 @@ module i2s_top #(
 
     oversampler_fir #(
         .WIDTH(24),
-        .INVERSE_SINC(INVERSE_SINC)
+        // OS4: inverse-sinc forced off (see OS_FACTOR parameter note).
+        .INVERSE_SINC(USE_OS4 ? 0 : INVERSE_SINC)
     ) oversampler_inst (
         .clk_i(mck_buf),
         .rst_i(active_rst),
@@ -519,8 +562,79 @@ module i2s_top #(
         .right_data_o(os_right_data)
     );
 
+    // 5b. OS4 second stage (23-tap half-band, 2Fs -> 4Fs). Only
+    // instantiated in OS4 builds, so OS2/NOS synthesis is unchanged.
+    //
+    // Scheduling (clean-clock bit_cnt, pos_ce = BCK rising-edge CE):
+    // stage-1 presents phase1 during bit_cnt 0.. and phase0 from
+    // ~bit_cnt 16 (256Fs; MAC done ~65 MCK after frame arrival), so
+    // stage-2 triggers at bit_cnt 0 and 32 pos_ce capture phase1 then
+    // phase0, in stream order. Per trigger the raw stage-2 output is
+    // phase1 (pure delay, at the trigger edge) then phase0 (MAC result
+    // ~13 MCK later) -- but stream order is phase0 then phase1 (same
+    // convention as stage 1: y[2m]=phase0, y[2m+1]=phase1). The phase1
+    // sample is therefore held here and muxed into the DSP one slot
+    // later, giving dsp_update slots (bit_cnt 1/17/33/49):
+    //   1: held phase1 of trigger-32 (prev frame), 17: phase0 of
+    //   trigger-0, 33: held phase1 of trigger-0, 49: phase0 of
+    //   trigger-32 -- a rotation of the correct stream order, which
+    //   the transmitter windows (load at negedge bit_cnt 1/17/33/49,
+    //   i.e. one slot after dsp_update) rotate back.
+    // MAC budget: stage-1 64 + stage-2 2x12 = 88 steps/frame of 256
+    // MCK (512Fs: of 512); stage-2 bursts overlap the stage-1 burst
+    // after trigger-0, but BCK/SDO/LE are ODDR-reclocked from mck_buf.
+    logic [23:0] os4_left_data;
+    logic [23:0] os4_right_data;
+    logic [23:0] os4_held_left  = '0;
+    logic [23:0] os4_held_right = '0;
+    generate
+        if (USE_OS4) begin : gen_os4_stage2
+            oversampler2_fir #(.WIDTH(24)) oversampler2_inst (
+                .clk_i(mck_buf),
+                .rst_i(active_rst),
+                .trigger_i(stage_pos_ce &&
+                           (stage_bit_cnt == 6'd0 ||
+                            stage_bit_cnt == 6'd32)),
+                .left_data_i(os_left_data),
+                .right_data_i(os_right_data),
+                .left_data_o(os4_left_data),
+                .right_data_o(os4_right_data)
+            );
+            // Capture phase1 one BCK after each trigger (stable since
+            // the trigger edge); the dsp_update at the same bit_cnt
+            // still reads the previous held value (nonblocking).
+            always_ff @(posedge mck_buf or posedge active_rst) begin
+                if (active_rst) begin
+                    os4_held_left  <= '0;
+                    os4_held_right <= '0;
+                end else if (stage_pos_ce &&
+                             (stage_bit_cnt == 6'd1 ||
+                              stage_bit_cnt == 6'd33)) begin
+                    os4_held_left  <= os4_left_data;
+                    os4_held_right <= os4_right_data;
+                end
+            end
+        end else begin : gen_no_os4_stage2
+            assign os4_left_data  = '0;
+            assign os4_right_data = '0;
+        end
+    endgenerate
+    // At dsp_update bit_cnt 17/49 the stage-2 output register holds
+    // phase0; at 1/33 the held register holds the matching phase1.
+    wire os4_use_held = (stage_bit_cnt == 6'd1 ||
+                         stage_bit_cnt == 6'd33);
+    wire [23:0] os4_mux_left  = os4_use_held ? os4_held_left
+                                             : os4_left_data;
+    wire [23:0] os4_mux_right = os4_use_held ? os4_held_right
+                                             : os4_right_data;
+
     // DSP Path Multiplexing
-    // dsp_update at bit_cnt==1 (Phase1) and bit_cnt==33 (Phase0) for 2x OS
+    // dsp_update at bit_cnt==1 (Phase1) and bit_cnt==33 (Phase0) for 2x OS;
+    // four phases 1/17/33/49 for OS4, so the TPDF + 1st-order NS in
+    // audio_dsp runs at the 4Fs latch rate (176.4k at 44.1k in). Note:
+    // a glitch-comp pulse of a given Q8.8 height has half the area per
+    // sample at OS4 vs OS2; its coefficient would need ~2x for the same
+    // analog cancellation. Sign-offset comp is rate-independent.
     logic [23:0] dsp_in_left;
     logic [23:0] dsp_in_right;
     logic        dsp_update;
@@ -529,10 +643,17 @@ module i2s_top #(
     // the input clock/source is lost.
     wire mute_now = (USE_FIFO && !fifo_primed) || mute_active;
     assign dsp_in_left  = mute_now ? 24'd0 :
+                          USE_OS4 ? os4_mux_left :
                           USE_OS ? os_left_data  : cond_nos_left;
     assign dsp_in_right = mute_now ? 24'd0 :
+                          USE_OS4 ? os4_mux_right :
                           USE_OS ? os_right_data : cond_nos_right;
-    assign dsp_update   = USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
+    assign dsp_update   = USE_OS4 ? (stage_pos_ce &&
+                                     (stage_bit_cnt == 6'd1 ||
+                                      stage_bit_cnt == 6'd17 ||
+                                      stage_bit_cnt == 6'd33 ||
+                                      stage_bit_cnt == 6'd49)) :
+                          USE_OS ? (stage_pos_ce && (stage_bit_cnt == 6'd1 || stage_bit_cnt == 6'd33)) : stage_frame_done;
 
     // 6. Audio DSP Pipeline Core (Stage 1 - Parametric 24-bit to 16-bit)
     audio_dsp #(
@@ -556,6 +677,7 @@ module i2s_top #(
         .glitch_r_i(cal_glitch_r),
         .dither_scale_i(cal_dither_scale),
         .ns_coeff_i(cal_ns_coeff),
+        .ns2_en_i(cal_ns2_en),
         .left_data_o(dsp_left_data),
         .right_data_o(dsp_right_data)
     );
@@ -566,6 +688,8 @@ module i2s_top #(
     pcm56_transmitter #(
         .FORMAT_I2S(FORMAT_I2S),
         .ENABLE_OS(ENABLE_OS),
+        .OS_FACTOR(OS_FACTOR_EFF),
+        .OS4_LE_LOW2(OS4_LE_LOW2),
         .WIDTH(16),
         .USE_CLOCK_ENABLE(ENABLE_FIFO)
     ) transmitter_inst (

@@ -1,9 +1,10 @@
 # Software-only improvements (no hardware change)
 
 2026-12-16. Everything here is FPGA RTL / firmware-side only: no extra
-chips, no board change. All features default to neutral/off, so the
-default build is bit-identical to the A127 design (verified by the full
-bit-true suite). Compensation coefficients are per-chip/per-channel and
+chips, no board change. Compensation features default to neutral/off; the one default-on
+change is NS2-soft+HPDF (item 8, model-proven SINAD gain at all
+levels, idle spur unchanged; reg 12 / NS2_HPDF=0 restores legacy
+TPDF+1st-order NS). Bit-true suite mirrors the new default exact. Compensation coefficients are per-chip/per-channel and
 must come from measurement; the framework ships with zeros.
 
 ## What was implemented
@@ -13,7 +14,8 @@ must come from measurement; the framework ships with zeros.
 | 1 | Sign-offset + per-half gain predistortion (INL / major-carry step comp) | `rtl/audio_dsp.sv`, regs 1–6 | off, coeff 0 |
 | 2 | Zero-crossing glitch pulse compensation | `rtl/audio_dsp.sv`, regs 7–8 | off, coeff 0 |
 | 3 | Dither amplitude scale + NS coefficient tuning | `rtl/audio_dsp.sv`, reg 9 | 256/256 = unity |
-| 4 | 4x oversampling stage-2 FIR (module + model only, **not yet integrated** into top/transmitter) | `rtl/oversampler2_fir.sv` | n/a |
+| 4 | 4x oversampling (A127 + 23-tap stage-2, four 16-BCK windows) | `rtl/oversampler2_fir.sv`, `OS_FACTOR=4` / `make os4` | off (OS2 default) |
+| 8 | Soft 2nd-order NS (1.2,-0.3) + HPDF dither | `rtl/audio_dsp.sv`, reg 12 | **on** (+1.0..2.5 dB SINAD model) |
 | 5 | FIFO slip crossfade concealment | `rtl/slip_xfade.sv`, reg 10 | off |
 | 6 | DC blocker (dynamic-bias alternative that needs no analog subtraction) | `rtl/dc_block.sv`, reg 11 | off |
 | 7 | Calibration register file (build-time presets; JTAGG write path not yet integrated) | `rtl/calib_regs.sv` | neutral |
@@ -24,13 +26,16 @@ Build-time presets: `CALIB_INIT_CTRL`, `CAL_OFF_L_Q8/R`, `CAL_GLITCH_L_Q8/R`,
 not exposed at the top (65 IO pins break P&R auto-placement; verified);
 JTAGG-driven writes in the HIL wrapper are future work.
 
-## 4x oversampling (feasibility + stage-2 module; integration pending)
+## 4x oversampling (integrated 2026-12-16, parameter-gated)
 
-The stage-2 FIR module is implemented and unit-tested, and the cascade
-is quantified in the model below, but OS4 is **not yet wired into
-`i2s_top`/transmitter** — that integration (4 LE windows, dsp_update
-decode, stage timing) is the next stage, pending approval. Design
-intent:
+OS4 is wired into `i2s_top`/transmitter behind `OS_FACTOR=4`
+(`make os4`); default remains OS2. Stage-2 phase order is corrected in
+the top (module emits phase1 first; held one slot and re-muxed),
+dsp_update at bit_cnt 1/17/33/49, INVERSE_SINC forced off, and
+unsupported combos (OS4 without FIFO, 128Fs, OS_FACTOR not in {1,2,4})
+fail elaboration. Verified by `sim/os4_top_tb.sv` (protocol + cascade
+golden, 256/512Fs and LJ) and synth/P&R (2875 LUT4, 20 MULT18).
+Design intent:
 
 Pure RTL: BCK stays 64Fs (2.8224 MHz at 44.1k in); the two 16-BCK gaps in
 each frame become data windows, giving four continuous 16-bit windows.

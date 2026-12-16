@@ -27,6 +27,8 @@
 //   9 DITHER_NS   [8:0] dither_scale Q8 (256 = 1.0), [17:9] ns_coeff Q8
 //  10 XFADE_LOG2  [2:0] crossfade length exponent (0=off, 4=16 frames)
 //  11 DC_SHIFT    [4:0] DC-blocker estimator shift (fc ~ Fs/(2pi*2^shift))
+//  12 NS2_EN      [0] 1 = soft 2nd-order NS + HPDF dither (default on;
+//                     model +1.0..2.5 dB SINAD, sim/thd_sinad_opt.py)
 // Readback word: {8'hC5, payload[23:0]} selected by rd_addr_i.
 // ==============================================================================
 module calib_regs #(
@@ -36,7 +38,8 @@ module calib_regs #(
     parameter int INIT_GLITCH_L   = 0,   // Q8.8 LSB16
     parameter int INIT_GLITCH_R   = 0,
     parameter int INIT_XFADE_LOG2 = 0,
-    parameter int INIT_DC_SHIFT   = 12
+    parameter int INIT_DC_SHIFT   = 12,
+    parameter int INIT_NS2        = 1
 ) (
     input  logic        clk_i,
     input  logic        rst_i,
@@ -61,7 +64,8 @@ module calib_regs #(
     output logic [8:0]  dither_scale_o,
     output logic [8:0]  ns_coeff_o,
     output logic [2:0]  xfade_log2_o,
-    output logic [4:0]  dc_shift_o
+    output logic [4:0]  dc_shift_o,
+    output logic        ns2_en_o
 );
 
     logic [3:0]          ctrl_r;
@@ -72,6 +76,7 @@ module calib_regs #(
     logic [8:0]          dither_scale_r, ns_coeff_r;
     logic [2:0]          xfade_log2_r;
     logic [4:0]          dc_shift_r;
+    logic                ns2_en_r;
 
     always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
@@ -88,6 +93,7 @@ module calib_regs #(
             ns_coeff_r     <= 9'd256;
             xfade_log2_r   <= INIT_XFADE_LOG2[2:0];
             dc_shift_r     <= INIT_DC_SHIFT[4:0];
+            ns2_en_r       <= INIT_NS2[0];
         end else if (we_i) begin
             case (addr_i)
                 4'd0:  ctrl_r         <= data_i[3:0];
@@ -105,6 +111,7 @@ module calib_regs #(
                 end
                 4'd10: xfade_log2_r   <= data_i[2:0];
                 4'd11: dc_shift_r     <= data_i[4:0];
+                4'd12: ns2_en_r       <= data_i[0];
                 default: ;
             endcase
         end
@@ -126,6 +133,7 @@ module calib_regs #(
     assign ns_coeff_o     = ns_coeff_r;
     assign xfade_log2_o   = xfade_log2_r;
     assign dc_shift_o     = dc_shift_r;
+    assign ns2_en_o       = ns2_en_r;
 
     logic [23:0] rd_payload;
     always @* begin
@@ -142,6 +150,7 @@ module calib_regs #(
             4'd9:  rd_payload = {6'd0, ns_coeff_r, dither_scale_r};
             4'd10: rd_payload = {21'd0, xfade_log2_r};
             4'd11: rd_payload = {19'd0, dc_shift_r};
+            4'd12: rd_payload = {23'd0, ns2_en_r};
             default: rd_payload = 24'd0;
         endcase
     end

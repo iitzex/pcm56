@@ -199,13 +199,15 @@ module stage_dump_tb;
         if (started && dut.dsp_update) begin
             check_x({dut.dsp_in_left, dut.dsp_in_right}, "dsp_in");
             check_x({dut.dsp_inst.err_l, dut.dsp_inst.err_r}, "dsp_err");
-            $fwrite(fd_dsp_in, "%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\n",
+            $fwrite(fd_dsp_in, "%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\n",
                     n_dsp, cycle, dut.stage_bit_cnt,
                     $signed(dut.dsp_in_left), $signed(dut.dsp_in_right),
-                    $signed(dut.dsp_inst.dither_l), $signed(dut.dsp_inst.dither_r),
+                    $signed(dut.dsp_inst.dither_l_ext), $signed(dut.dsp_inst.dither_r_ext),
                     $signed(dut.dsp_inst.err_l), $signed(dut.dsp_inst.err_r),
                     dut.dsp_inst.lfsr_l1, dut.dsp_inst.lfsr_l2,
-                    dut.dsp_inst.lfsr_r1, dut.dsp_inst.lfsr_r2);
+                    dut.dsp_inst.lfsr_r1, dut.dsp_inst.lfsr_r2,
+                    $signed(dut.dsp_inst.err2_l), $signed(dut.dsp_inst.err2_r),
+                    $signed(dut.dsp_inst.prev_rpdf_l), $signed(dut.dsp_inst.prev_rpdf_r));
             dsp_out_idx <= n_dsp;
             dsp_out_pending <= 1'b1;
             n_dsp++;

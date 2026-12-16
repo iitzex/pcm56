@@ -56,6 +56,7 @@ module audio_dsp #(
     input  logic signed [15:0]   glitch_r_i,
     input  logic [8:0]           dither_scale_i,
     input  logic [8:0]           ns_coeff_i,
+    input  logic                 ns2_en_i,  // 1: 2nd-order soft NS + HPDF
 
     output logic [OUT_WIDTH-1:0] left_data_o = '0,
     output logic [OUT_WIDTH-1:0] right_data_o = '0
@@ -106,8 +107,28 @@ module audio_dsp #(
     logic signed [IN_WIDTH:0] dither_l_ext;
     logic signed [IN_WIDTH:0] dither_r_ext;
 
-    assign dither_l_ext = (dither_l * $signed({1'b0, dither_scale_i})) >>> 8;
-    assign dither_r_ext = (dither_r * $signed({1'b0, dither_scale_i})) >>> 8;
+    // HPDF dither (ns2 mode): first difference of one RPDF, scaled by
+    // 181/256 ~= 0.707 for equal variance to TPDF. High-pass dither +
+    // soft 2nd-order NS measured +1.0..2.5 dB SINAD at all levels in
+    // the calibrated model (sim/thd_sinad_opt.py), idle spur unchanged.
+    logic signed [8:0] prev_rpdf_l = '0, prev_rpdf_r = '0;
+    logic signed [IN_WIDTH:0] hpdf_l, hpdf_r;
+    // 181 = 128+32+16+4+1 (shift-add; MULT18 budget is tight in OS4)
+    function automatic logic signed [IN_WIDTH:0] mul181(
+        input logic signed [IN_WIDTH:0] v);
+        mul181 = ((v <<< 7) + (v <<< 5) + (v <<< 4) + (v <<< 2) + v) >>> 8;
+    endfunction
+    assign hpdf_l = mul181($signed({1'b0, lfsr_l1[TRUNC_BITS-1:0]})
+                           - prev_rpdf_l);
+    assign hpdf_r = mul181($signed({1'b0, lfsr_r1[TRUNC_BITS-1:0]})
+                           - prev_rpdf_r);
+
+    assign dither_l_ext = ((ns2_en_i ? hpdf_l
+        : $signed({{(IN_WIDTH-TRUNC_BITS){dither_l[TRUNC_BITS]}}, dither_l}))
+        * $signed({1'b0, dither_scale_i})) >>> 8;
+    assign dither_r_ext = ((ns2_en_i ? hpdf_r
+        : $signed({{(IN_WIDTH-TRUNC_BITS){dither_r[TRUNC_BITS]}}, dither_r}))
+        * $signed({1'b0, dither_scale_i})) >>> 8;
 
     // --------------------------------------------------------------------------
     // 1st-Order Error Feedback Noise Shaper
@@ -115,6 +136,8 @@ module audio_dsp #(
     // Delayed error registers for 1st-order noise shaping
     logic signed [IN_WIDTH:0] err_l = '0;
     logic signed [IN_WIDTH:0] err_r = '0;
+    logic signed [IN_WIDTH:0] err2_l = '0;  // e[n-2], ns2 mode
+    logic signed [IN_WIDTH:0] err2_r = '0;
 
     // Combinatorial signals for the noise shaper feedback loop
     logic signed [IN_WIDTH:0] x_l, x_r;
@@ -189,9 +212,22 @@ module audio_dsp #(
                    comp_en_i ? gain_neg_r_i : 16'sd0,
                    glitch_r_i, prev_sign_r, crossing_r) : x_r;
 
-    // 2. Subtract scaled last error (Error Feedback; ns_coeff 256 = unity)
-    assign w_l = xc_l - ((err_l * $signed({1'b0, ns_coeff_i})) >>> 8);
-    assign w_r = xc_r - ((err_r * $signed({1'b0, ns_coeff_i})) >>> 8);
+    // 2. Error feedback. Legacy: 1st-order, ns_coeff 256 = unity.
+    // ns2 mode: w = xc - (307*e[n-1] - 77*e[n-2])/256, i.e. coeffs
+    // (1.199, -0.301) -- damped 2nd-order NTF, stable at full scale,
+    // best SINAD/idle-tone trade in the model sweep. ns_coeff_i is
+    // ignored in ns2 mode (coefficients are the tuned constants).
+    // 307 = 256+32+16+2+1, 77 = 64+8+4+1 (shift-add, see mul181)
+    function automatic logic signed [IN_WIDTH:0] ns2_fb(
+        input logic signed [IN_WIDTH:0] e1,
+        input logic signed [IN_WIDTH:0] e2);
+        ns2_fb = (((e1 <<< 8) + (e1 <<< 5) + (e1 <<< 4) + (e1 <<< 1) + e1)
+                  - ((e2 <<< 6) + (e2 <<< 3) + (e2 <<< 2) + e2)) >>> 8;
+    endfunction
+    assign w_l = ns2_en_i ? xc_l - ns2_fb(err_l, err2_l)
+                          : xc_l - ((err_l * $signed({1'b0, ns_coeff_i})) >>> 8);
+    assign w_r = ns2_en_i ? xc_r - ns2_fb(err_r, err2_r)
+                          : xc_r - ((err_r * $signed({1'b0, ns_coeff_i})) >>> 8);
 
     // 3. Add TPDF dither
     assign y_full_l = w_l + dither_l_ext;
@@ -223,6 +259,10 @@ module audio_dsp #(
             right_data_o <= '0;
             err_l        <= '0;
             err_r        <= '0;
+            err2_l       <= '0;
+            err2_r       <= '0;
+            prev_rpdf_l  <= '0;
+            prev_rpdf_r  <= '0;
             prev_sign_l  <= 1'b0;
             prev_sign_r  <= 1'b0;
             prev_big_l   <= 1'b0;
@@ -233,6 +273,10 @@ module audio_dsp #(
             right_data_o <= quantized_r;
             err_l        <= next_err_l;
             err_r        <= next_err_r;
+            err2_l       <= err_l;
+            err2_r       <= err_r;
+            prev_rpdf_l  <= $signed({1'b0, lfsr_l1[TRUNC_BITS-1:0]});
+            prev_rpdf_r  <= $signed({1'b0, lfsr_r1[TRUNC_BITS-1:0]});
             prev_sign_l  <= x_l[IN_WIDTH];
             prev_sign_r  <= x_r[IN_WIDTH];
             prev_big_l   <= (x_l > 512) || (x_l < -512);
