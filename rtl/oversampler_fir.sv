@@ -1,23 +1,32 @@
 `timescale 1ns/1ps
 // ==============================================================================
-// 47-Tap Half-Band Polyphase FIR Oversampler (2x)
+// 127-Tap Half-Band Polyphase FIR Oversampler (2x)
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
 //
 // DSP Architecture & Theory:
 // - Oversampling Factor: 2x interpolation via zero-insertion followed by FIR filtering.
-// - Filter taps: 47-tap linear-phase half-band FIR (weighted least squares,
-//   passband 0..0.45*Fs_in, stopband from 0.55*Fs_in; see
+// - Filter taps: 127-tap linear-phase half-band FIR (weighted least squares,
+//   passband 0..20 kHz, stopband from 24.1 kHz at 44.1 kHz in; see
 //   sim/design_fir_coeffs.py and sim/analyze_fir_response.py).
-// - Polyphase decomposition splits the 47-tap filter into two phases:
-//   - Phase 0 (Even taps): 24 coefficients (indices 0, 2, ..., 46).
-//   - Phase 1 (Odd taps): 23 coefficients (indices 1, 3, ..., 45); half-band
+// - Polyphase decomposition splits the 127-tap filter into two phases:
+//   - Phase 0 (Even taps): 64 coefficients (indices 0, 2, ..., 126).
+//   - Phase 1 (Odd taps): 63 coefficients (indices 1, 3, ..., 125); half-band
 //     property makes all of these zero except the center tap (= 1.0), so the
-//     phase-1 output is the input delayed by 11 samples.
+//     phase-1 output is the input delayed by 31 samples.
 // - Coeff scaling: Fixed-point signed coefficients scaled by 2^23 (Q1.23 format).
-// - No inverse-sinc compensation: the digital passband is flat, so the DAC
-//   zero-order-hold droop remains (about -0.74 dB at 20 kHz for 44.1 kHz in).
-// - Measured response: passband -0.13..+0.05 dB to 0.45*Fs_in, -6 dB at
-//   Fs_in/2, stopband max -36.8 dB from 0.55*Fs_in.
+// - No inverse-sinc compensation by default: the digital passband is flat, so
+//   the DAC zero-order-hold droop remains (about -0.74 dB at 20 kHz, 44.1k in).
+//   INVERSE_SINC=1 selects a droop-compensating coefficient set instead.
+// - Measured response (Q1.23): passband -0.0003..+0.0002 dB to 20 kHz,
+//   -6.02 dB at Fs_in/2, stopband max -89.3 dB from 24.1 kHz (44.1 kHz in).
+//
+// Scheduling: clk_i is MCK (128/256/512Fs). Phase 0 needs 64 MAC steps, which
+// no longer fits the 32 BCK steps of a half frame, so the MAC bursts at MCK
+// rate starting at frame arrival and finishes ~65 MCK cycles later (bit_cnt
+// ~32 at 128Fs, ~16 at 256Fs), then stays quiet until the next frame. The
+// phase-0 result is loaded straight into the output register on completion;
+// downstream only samples it at dsp_update (bit_cnt 33), and phase 1 is
+// loaded at bit_cnt 0 as before, so the output sample sequence is unchanged.
 // ==============================================================================
 module oversampler_fir #(
     parameter int WIDTH = 24,
@@ -36,10 +45,7 @@ module oversampler_fir #(
     output logic [WIDTH-1:0] right_data_o = '0
 );
 
-    localparam int HISTORY_DEPTH = 24;
-    localparam logic [4:0] PHASE0_TAPS = 5'd24;
-    localparam logic [4:0] PHASE1_TAPS = 5'd23;
-    localparam logic [5:0] MID_FRAME_BIT = 6'd32;
+    localparam logic [6:0] PHASE0_TAPS = 7'd64;
     localparam logic [1:0] PHASE_IDLE = 2'd0;
     localparam logic [1:0] PHASE0 = 2'd1;
     localparam logic [1:0] PHASE1 = 2'd2;
@@ -49,97 +55,219 @@ module oversampler_fir #(
     // --------------------------------------------------------------------------
     // Phase 0: Even tap coefficients (scaled by 2^23)
     function automatic logic signed [24:0] coeff_p0;
-        input logic [4:0] idx;
+        input logic [5:0] idx;
         case (idx)
-            5'd0: coeff_p0 = 25'sd0 - 25'sd27369;
-            5'd1: coeff_p0 = 25'sd48911;
-            5'd2: coeff_p0 = 25'sd0 - 25'sd78429;
-            5'd3: coeff_p0 = 25'sd118067;
-            5'd4: coeff_p0 = 25'sd0 - 25'sd170396;
-            5'd5: coeff_p0 = 25'sd239710;
-            5'd6: coeff_p0 = 25'sd0 - 25'sd332784;
-            5'd7: coeff_p0 = 25'sd462800;
-            5'd8: coeff_p0 = 25'sd0 - 25'sd657635;
-            5'd9: coeff_p0 = 25'sd990874;
-            5'd10: coeff_p0 = 25'sd0 - 25'sd1732934;
-            5'd11: coeff_p0 = 25'sd5324512;
-            5'd12: coeff_p0 = 25'sd5324512;
-            5'd13: coeff_p0 = 25'sd0 - 25'sd1732934;
-            5'd14: coeff_p0 = 25'sd990874;
-            5'd15: coeff_p0 = 25'sd0 - 25'sd657635;
-            5'd16: coeff_p0 = 25'sd462800;
-            5'd17: coeff_p0 = 25'sd0 - 25'sd332784;
-            5'd18: coeff_p0 = 25'sd239710;
-            5'd19: coeff_p0 = 25'sd0 - 25'sd170396;
-            5'd20: coeff_p0 = 25'sd118067;
-            5'd21: coeff_p0 = 25'sd0 - 25'sd78429;
-            5'd22: coeff_p0 = 25'sd48911;
-            5'd23: coeff_p0 = 25'sd0 - 25'sd27369;
+            6'd0: coeff_p0 = 25'sd0 - 25'sd89;
+            6'd1: coeff_p0 = 25'sd221;
+            6'd2: coeff_p0 = 25'sd0 - 25'sd446;
+            6'd3: coeff_p0 = 25'sd801;
+            6'd4: coeff_p0 = 25'sd0 - 25'sd1334;
+            6'd5: coeff_p0 = 25'sd2105;
+            6'd6: coeff_p0 = 25'sd0 - 25'sd3181;
+            6'd7: coeff_p0 = 25'sd4647;
+            6'd8: coeff_p0 = 25'sd0 - 25'sd6596;
+            6'd9: coeff_p0 = 25'sd9140;
+            6'd10: coeff_p0 = 25'sd0 - 25'sd12402;
+            6'd11: coeff_p0 = 25'sd16524;
+            6'd12: coeff_p0 = 25'sd0 - 25'sd21664;
+            6'd13: coeff_p0 = 25'sd28003;
+            6'd14: coeff_p0 = 25'sd0 - 25'sd35741;
+            6'd15: coeff_p0 = 25'sd45108;
+            6'd16: coeff_p0 = 25'sd0 - 25'sd56370;
+            6'd17: coeff_p0 = 25'sd69840;
+            6'd18: coeff_p0 = 25'sd0 - 25'sd85894;
+            6'd19: coeff_p0 = 25'sd104999;
+            6'd20: coeff_p0 = 25'sd0 - 25'sd127759;
+            6'd21: coeff_p0 = 25'sd154976;
+            6'd22: coeff_p0 = 25'sd0 - 25'sd187769;
+            6'd23: coeff_p0 = 25'sd227767;
+            6'd24: coeff_p0 = 25'sd0 - 25'sd277454;
+            6'd25: coeff_p0 = 25'sd340850;
+            6'd26: coeff_p0 = 25'sd0 - 25'sd424917;
+            6'd27: coeff_p0 = 25'sd542847;
+            6'd28: coeff_p0 = 25'sd0 - 25'sd722994;
+            6'd29: coeff_p0 = 25'sd1039226;
+            6'd30: coeff_p0 = 25'sd0 - 25'sd1762675;
+            6'd31: coeff_p0 = 25'sd5334517;
+            6'd32: coeff_p0 = 25'sd5334517;
+            6'd33: coeff_p0 = 25'sd0 - 25'sd1762675;
+            6'd34: coeff_p0 = 25'sd1039226;
+            6'd35: coeff_p0 = 25'sd0 - 25'sd722994;
+            6'd36: coeff_p0 = 25'sd542847;
+            6'd37: coeff_p0 = 25'sd0 - 25'sd424917;
+            6'd38: coeff_p0 = 25'sd340850;
+            6'd39: coeff_p0 = 25'sd0 - 25'sd277454;
+            6'd40: coeff_p0 = 25'sd227767;
+            6'd41: coeff_p0 = 25'sd0 - 25'sd187769;
+            6'd42: coeff_p0 = 25'sd154976;
+            6'd43: coeff_p0 = 25'sd0 - 25'sd127759;
+            6'd44: coeff_p0 = 25'sd104999;
+            6'd45: coeff_p0 = 25'sd0 - 25'sd85894;
+            6'd46: coeff_p0 = 25'sd69840;
+            6'd47: coeff_p0 = 25'sd0 - 25'sd56370;
+            6'd48: coeff_p0 = 25'sd45108;
+            6'd49: coeff_p0 = 25'sd0 - 25'sd35741;
+            6'd50: coeff_p0 = 25'sd28003;
+            6'd51: coeff_p0 = 25'sd0 - 25'sd21664;
+            6'd52: coeff_p0 = 25'sd16524;
+            6'd53: coeff_p0 = 25'sd0 - 25'sd12402;
+            6'd54: coeff_p0 = 25'sd9140;
+            6'd55: coeff_p0 = 25'sd0 - 25'sd6596;
+            6'd56: coeff_p0 = 25'sd4647;
+            6'd57: coeff_p0 = 25'sd0 - 25'sd3181;
+            6'd58: coeff_p0 = 25'sd2105;
+            6'd59: coeff_p0 = 25'sd0 - 25'sd1334;
+            6'd60: coeff_p0 = 25'sd801;
+            6'd61: coeff_p0 = 25'sd0 - 25'sd446;
+            6'd62: coeff_p0 = 25'sd221;
+            6'd63: coeff_p0 = 25'sd0 - 25'sd89;
             default: coeff_p0 = 25'sd0;
         endcase
     endfunction
 
-    // Phase 1: Odd tap coefficients (scaled by 2^23)
+    // Phase 1: Odd tap coefficients (scaled by 2^23). All zero except the
+    // center tap; kept as a table so sim/gen_fir_vectors.py can parse and
+    // verify the half-band property (RTL uses the pure-delay path below).
     function automatic logic signed [24:0] coeff_p1;
-        input logic [4:0] idx;
+        input logic [5:0] idx;
         case (idx)
-            5'd0: coeff_p1 = 25'sd0;
-            5'd1: coeff_p1 = 25'sd0;
-            5'd2: coeff_p1 = 25'sd0;
-            5'd3: coeff_p1 = 25'sd0;
-            5'd4: coeff_p1 = 25'sd0;
-            5'd5: coeff_p1 = 25'sd0;
-            5'd6: coeff_p1 = 25'sd0;
-            5'd7: coeff_p1 = 25'sd0;
-            5'd8: coeff_p1 = 25'sd0;
-            5'd9: coeff_p1 = 25'sd0;
-            5'd10: coeff_p1 = 25'sd0;
-            5'd11: coeff_p1 = 25'sd8388608;
-            5'd12: coeff_p1 = 25'sd0;
-            5'd13: coeff_p1 = 25'sd0;
-            5'd14: coeff_p1 = 25'sd0;
-            5'd15: coeff_p1 = 25'sd0;
-            5'd16: coeff_p1 = 25'sd0;
-            5'd17: coeff_p1 = 25'sd0;
-            5'd18: coeff_p1 = 25'sd0;
-            5'd19: coeff_p1 = 25'sd0;
-            5'd20: coeff_p1 = 25'sd0;
-            5'd21: coeff_p1 = 25'sd0;
-            5'd22: coeff_p1 = 25'sd0;
+            6'd0: coeff_p1 = 25'sd0;
+            6'd1: coeff_p1 = 25'sd0;
+            6'd2: coeff_p1 = 25'sd0;
+            6'd3: coeff_p1 = 25'sd0;
+            6'd4: coeff_p1 = 25'sd0;
+            6'd5: coeff_p1 = 25'sd0;
+            6'd6: coeff_p1 = 25'sd0;
+            6'd7: coeff_p1 = 25'sd0;
+            6'd8: coeff_p1 = 25'sd0;
+            6'd9: coeff_p1 = 25'sd0;
+            6'd10: coeff_p1 = 25'sd0;
+            6'd11: coeff_p1 = 25'sd0;
+            6'd12: coeff_p1 = 25'sd0;
+            6'd13: coeff_p1 = 25'sd0;
+            6'd14: coeff_p1 = 25'sd0;
+            6'd15: coeff_p1 = 25'sd0;
+            6'd16: coeff_p1 = 25'sd0;
+            6'd17: coeff_p1 = 25'sd0;
+            6'd18: coeff_p1 = 25'sd0;
+            6'd19: coeff_p1 = 25'sd0;
+            6'd20: coeff_p1 = 25'sd0;
+            6'd21: coeff_p1 = 25'sd0;
+            6'd22: coeff_p1 = 25'sd0;
+            6'd23: coeff_p1 = 25'sd0;
+            6'd24: coeff_p1 = 25'sd0;
+            6'd25: coeff_p1 = 25'sd0;
+            6'd26: coeff_p1 = 25'sd0;
+            6'd27: coeff_p1 = 25'sd0;
+            6'd28: coeff_p1 = 25'sd0;
+            6'd29: coeff_p1 = 25'sd0;
+            6'd30: coeff_p1 = 25'sd0;
+            6'd31: coeff_p1 = 25'sd8388608;
+            6'd32: coeff_p1 = 25'sd0;
+            6'd33: coeff_p1 = 25'sd0;
+            6'd34: coeff_p1 = 25'sd0;
+            6'd35: coeff_p1 = 25'sd0;
+            6'd36: coeff_p1 = 25'sd0;
+            6'd37: coeff_p1 = 25'sd0;
+            6'd38: coeff_p1 = 25'sd0;
+            6'd39: coeff_p1 = 25'sd0;
+            6'd40: coeff_p1 = 25'sd0;
+            6'd41: coeff_p1 = 25'sd0;
+            6'd42: coeff_p1 = 25'sd0;
+            6'd43: coeff_p1 = 25'sd0;
+            6'd44: coeff_p1 = 25'sd0;
+            6'd45: coeff_p1 = 25'sd0;
+            6'd46: coeff_p1 = 25'sd0;
+            6'd47: coeff_p1 = 25'sd0;
+            6'd48: coeff_p1 = 25'sd0;
+            6'd49: coeff_p1 = 25'sd0;
+            6'd50: coeff_p1 = 25'sd0;
+            6'd51: coeff_p1 = 25'sd0;
+            6'd52: coeff_p1 = 25'sd0;
+            6'd53: coeff_p1 = 25'sd0;
+            6'd54: coeff_p1 = 25'sd0;
+            6'd55: coeff_p1 = 25'sd0;
+            6'd56: coeff_p1 = 25'sd0;
+            6'd57: coeff_p1 = 25'sd0;
+            6'd58: coeff_p1 = 25'sd0;
+            6'd59: coeff_p1 = 25'sd0;
+            6'd60: coeff_p1 = 25'sd0;
+            6'd61: coeff_p1 = 25'sd0;
+            6'd62: coeff_p1 = 25'sd0;
             default: coeff_p1 = 25'sd0;
         endcase
     endfunction
 
     // Phase 0 inverse-sinc variant (INVERSE_SINC=1): passband boosted
-    // toward x/sin(x) ZOH compensation (+0.42 dB at 0.4535*Fs_in) at the
-    // cost of stopband (-21.9 dB vs -36.8 dB). Phase 1 unchanged.
+    // toward x/sin(x) ZOH compensation at the cost of stopband.
+    // Phase 1 unchanged.
     function automatic logic signed [24:0] coeff_p0_is;
-        input logic [4:0] idx;
+        input logic [5:0] idx;
         case (idx)
-            5'd0: coeff_p0_is = 25'sd0 - 25'sd32894;
-            5'd1: coeff_p0_is = 25'sd58539;
-            5'd2: coeff_p0_is = 25'sd0 - 25'sd94064;
-            5'd3: coeff_p0_is = 25'sd141371;
-            5'd4: coeff_p0_is = 25'sd0 - 25'sd204184;
-            5'd5: coeff_p0_is = 25'sd286957;
-            5'd6: coeff_p0_is = 25'sd0 - 25'sd398389;
-            5'd7: coeff_p0_is = 25'sd553408;
-            5'd8: coeff_p0_is = 25'sd0 - 25'sd785401;
-            5'd9: coeff_p0_is = 25'sd1178908;
-            5'd10: coeff_p0_is = 25'sd0 - 25'sd2036077;
-            5'd11: coeff_p0_is = 25'sd5514376;
-            5'd12: coeff_p0_is = 25'sd5514376;
-            5'd13: coeff_p0_is = 25'sd0 - 25'sd2036077;
-            5'd14: coeff_p0_is = 25'sd1178908;
-            5'd15: coeff_p0_is = 25'sd0 - 25'sd785401;
-            5'd16: coeff_p0_is = 25'sd553408;
-            5'd17: coeff_p0_is = 25'sd0 - 25'sd398389;
-            5'd18: coeff_p0_is = 25'sd286957;
-            5'd19: coeff_p0_is = 25'sd0 - 25'sd204184;
-            5'd20: coeff_p0_is = 25'sd141371;
-            5'd21: coeff_p0_is = 25'sd0 - 25'sd94064;
-            5'd22: coeff_p0_is = 25'sd58539;
-            5'd23: coeff_p0_is = 25'sd0 - 25'sd32894;
+            6'd0: coeff_p0_is = 25'sd0 - 25'sd99;
+            6'd1: coeff_p0_is = 25'sd246;
+            6'd2: coeff_p0_is = 25'sd0 - 25'sd495;
+            6'd3: coeff_p0_is = 25'sd889;
+            6'd4: coeff_p0_is = 25'sd0 - 25'sd1482;
+            6'd5: coeff_p0_is = 25'sd2337;
+            6'd6: coeff_p0_is = 25'sd0 - 25'sd3533;
+            6'd7: coeff_p0_is = 25'sd5160;
+            6'd8: coeff_p0_is = 25'sd0 - 25'sd7325;
+            6'd9: coeff_p0_is = 25'sd10150;
+            6'd10: coeff_p0_is = 25'sd0 - 25'sd13772;
+            6'd11: coeff_p0_is = 25'sd18350;
+            6'd12: coeff_p0_is = 25'sd0 - 25'sd24058;
+            6'd13: coeff_p0_is = 25'sd31097;
+            6'd14: coeff_p0_is = 25'sd0 - 25'sd39689;
+            6'd15: coeff_p0_is = 25'sd50091;
+            6'd16: coeff_p0_is = 25'sd0 - 25'sd62597;
+            6'd17: coeff_p0_is = 25'sd77553;
+            6'd18: coeff_p0_is = 25'sd0 - 25'sd95377;
+            6'd19: coeff_p0_is = 25'sd116590;
+            6'd20: coeff_p0_is = 25'sd0 - 25'sd141856;
+            6'd21: coeff_p0_is = 25'sd172069;
+            6'd22: coeff_p0_is = 25'sd0 - 25'sd208468;
+            6'd23: coeff_p0_is = 25'sd252855;
+            6'd24: coeff_p0_is = 25'sd0 - 25'sd307981;
+            6'd25: coeff_p0_is = 25'sd378290;
+            6'd26: coeff_p0_is = 25'sd0 - 25'sd471465;
+            6'd27: coeff_p0_is = 25'sd602038;
+            6'd28: coeff_p0_is = 25'sd0 - 25'sd801108;
+            6'd29: coeff_p0_is = 25'sd1149022;
+            6'd30: coeff_p0_is = 25'sd0 - 25'sd1934248;
+            6'd31: coeff_p0_is = 25'sd5441100;
+            6'd32: coeff_p0_is = 25'sd5441100;
+            6'd33: coeff_p0_is = 25'sd0 - 25'sd1934248;
+            6'd34: coeff_p0_is = 25'sd1149022;
+            6'd35: coeff_p0_is = 25'sd0 - 25'sd801108;
+            6'd36: coeff_p0_is = 25'sd602038;
+            6'd37: coeff_p0_is = 25'sd0 - 25'sd471465;
+            6'd38: coeff_p0_is = 25'sd378290;
+            6'd39: coeff_p0_is = 25'sd0 - 25'sd307981;
+            6'd40: coeff_p0_is = 25'sd252855;
+            6'd41: coeff_p0_is = 25'sd0 - 25'sd208468;
+            6'd42: coeff_p0_is = 25'sd172069;
+            6'd43: coeff_p0_is = 25'sd0 - 25'sd141856;
+            6'd44: coeff_p0_is = 25'sd116590;
+            6'd45: coeff_p0_is = 25'sd0 - 25'sd95377;
+            6'd46: coeff_p0_is = 25'sd77553;
+            6'd47: coeff_p0_is = 25'sd0 - 25'sd62597;
+            6'd48: coeff_p0_is = 25'sd50091;
+            6'd49: coeff_p0_is = 25'sd0 - 25'sd39689;
+            6'd50: coeff_p0_is = 25'sd31097;
+            6'd51: coeff_p0_is = 25'sd0 - 25'sd24058;
+            6'd52: coeff_p0_is = 25'sd18350;
+            6'd53: coeff_p0_is = 25'sd0 - 25'sd13772;
+            6'd54: coeff_p0_is = 25'sd10150;
+            6'd55: coeff_p0_is = 25'sd0 - 25'sd7325;
+            6'd56: coeff_p0_is = 25'sd5160;
+            6'd57: coeff_p0_is = 25'sd0 - 25'sd3533;
+            6'd58: coeff_p0_is = 25'sd2337;
+            6'd59: coeff_p0_is = 25'sd0 - 25'sd1482;
+            6'd60: coeff_p0_is = 25'sd889;
+            6'd61: coeff_p0_is = 25'sd0 - 25'sd495;
+            6'd62: coeff_p0_is = 25'sd246;
+            6'd63: coeff_p0_is = 25'sd0 - 25'sd99;
             default: coeff_p0_is = 25'sd0;
         endcase
     endfunction
@@ -166,127 +294,138 @@ module oversampler_fir #(
     endfunction
 
     // --------------------------------------------------------------------------
-    // History Buffer: circular BRAM (32 deep), newest sample at wr_ptr.
-    // A shifting register history + 24:1 read mux cost ~2000 LUT4; a
-    // circular buffer with synchronous BRAM read infers DP16KD instead.
-    // Symmetry folding was also tried and rejected (7807 LUT4: second mux
-    // plus wider pre-add multiplier). MAC is pipelined one cycle for the
-    // BRAM read latency; the integer sum is unchanged.
+    // History Buffer: circular BRAM (64 deep), newest sample at wr_ptr.
+    // A shifting register history + 64:1 read mux would cost thousands of
+    // LUT4; a circular buffer with synchronous BRAM read infers DP16KD.
+    // MAC is pipelined one cycle for the BRAM read latency; the newest
+    // sample bypasses the BRAM (coeff0 * input at the trigger edge), so
+    // phase 0 completes 65 MCK cycles after frame arrival.
     // --------------------------------------------------------------------------
-    logic [WIDTH-1:0] hist_mem_l [0:31];
-    logic [WIDTH-1:0] hist_mem_r [0:31];
+    logic [WIDTH-1:0] hist_mem_l [0:63];
+    logic [WIDTH-1:0] hist_mem_r [0:63];
     initial begin
-        for (int i = 0; i < 32; i++) begin
+        for (int i = 0; i < 64; i++) begin
             hist_mem_l[i] = '0;
             hist_mem_r[i] = '0;
         end
     end
 
-    logic [4:0] wr_ptr = 5'd0;          // index of newest sample
-    logic [4:0] rd_addr;
+    logic [5:0] wr_ptr = 6'd0;          // index of newest sample
+    logic [5:0] rd_addr;
     logic [WIDTH-1:0] rd_data_l, rd_data_r;
     always_ff @(posedge clk_i) begin
         rd_data_l <= hist_mem_l[rd_addr];
         rd_data_r <= hist_mem_r[rd_addr];
     end
+
+    logic frame_done_d = 1'b0;
+    wire  frame_trigger = clk_en_i && frame_done_i && !frame_done_d;
+
     // Write port in its own reset-free block so the memory infers DP16KD.
     always_ff @(posedge clk_i) begin
-        if (clk_en_i && frame_done_i && !rst_i) begin
-            hist_mem_l[wr_ptr + 5'd1] <= left_data_i;
-            hist_mem_r[wr_ptr + 5'd1] <= right_data_i;
+        if (frame_trigger && !rst_i) begin
+            hist_mem_l[wr_ptr + 6'd1] <= left_data_i;
+            hist_mem_r[wr_ptr + 6'd1] <= right_data_i;
         end
     end
 
     // --------------------------------------------------------------------------
-    // MAC Sequential Execution State Machine
+    // MAC Sequential Execution State Machine (MCK-rate burst)
     // --------------------------------------------------------------------------
-    logic [4:0]          mac_step = 5'd0;
+    logic [6:0]          mac_step = 7'd0;
     logic [1:0]          phase = PHASE_IDLE;
+    logic [5:0]          bit_cnt_d = 6'd0;
 
     logic signed [55:0]  accum_l = 56'd0, accum_r = 56'd0;
-    logic [WIDTH-1:0]    phase0_l = '0, phase0_r = '0;
     logic [WIDTH-1:0]    phase1_l = '0, phase1_r = '0;
 
-    // Read address: phase0 walks history[0..23], phase1 reads history[11]
-    // (half-band center tap). Combinational so rd_data lands next edge.
+    wire [5:0] mac_step_lo = mac_step[5:0];
+    wire signed [24:0] coeff_cur = INVERSE_SINC ? coeff_p0_is(mac_step_lo)
+                                                : coeff_p0(mac_step_lo);
+    wire signed [24:0] coeff_0   = INVERSE_SINC ? coeff_p0_is(6'd0)
+                                                : coeff_p0(6'd0);
+    // coeff_0 is a tiny constant (-89); keep its bypass product in LUTs
+    // instead of spending sysDSP blocks on it.
+    (* nomult *) wire signed [55:0] bypass_prod_l =
+        56'($signed(left_data_i) * $signed(coeff_0));
+    (* nomult *) wire signed [55:0] bypass_prod_r =
+        56'($signed(right_data_i) * $signed(coeff_0));
+
+    // Read address: at the trigger cycle read history[1] (current wr_ptr,
+    // before the new sample lands at wr_ptr+1); during phase 0 issue the
+    // read for history[mac_step+1] while coeff[mac_step] accumulates;
+    // phase 1 reads history[31] (half-band center tap).
     always_comb begin
-        if (phase == PHASE1)
-            rd_addr = wr_ptr - 5'd11;
+        if (frame_trigger)
+            rd_addr = wr_ptr;
+        else if (phase == PHASE0)
+            rd_addr = wr_ptr - mac_step_lo - 6'd1;
+        else if (phase == PHASE1 && mac_step == 7'd0)
+            rd_addr = wr_ptr - 6'd31;
         else
-            rd_addr = wr_ptr - mac_step;
+            rd_addr = wr_ptr;
     end
 
     always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
-            mac_step     <= 5'd0;
+            mac_step     <= 7'd0;
             phase        <= PHASE_IDLE;
-            wr_ptr       <= 5'd0;
+            wr_ptr       <= 6'd0;
             left_data_o  <= '0;
             right_data_o <= '0;
             accum_l      <= 56'd0;
             accum_r      <= 56'd0;
-            phase0_l     <= '0; phase0_r <= '0;
-            phase1_l     <= '0; phase1_r <= '0;
+            phase1_l     <= '0;
+            phase1_r     <= '0;
+            frame_done_d <= 1'b0;
+            bit_cnt_d    <= 6'd0;
         end else if (clk_en_i) begin
+            frame_done_d <= frame_done_i;
+            bit_cnt_d    <= bit_cnt_i;
 
-            // Output Latch (synchronized to serialization edges)
-            if (bit_cnt_i == 6'd0) begin
+            // Phase 1 output latch at frame boundary (bit_cnt wraps to 0).
+            if (bit_cnt_i == 6'd0 && bit_cnt_d != 6'd0) begin
                 left_data_o  <= phase1_l;
                 right_data_o <= phase1_r;
-            end else if (bit_cnt_i == MID_FRAME_BIT) begin
-                left_data_o  <= phase0_l;
-                right_data_o <= phase0_r;
             end
 
-            // Frame Arrival: write newest sample, trigger Phase 0 MAC.
-            // wr_ptr advances first so history[0] is the new sample.
-            if (frame_done_i) begin
-                wr_ptr   <= wr_ptr + 5'd1;
+            if (frame_trigger) begin
+                // Newest sample bypass: accum = coeff0 * input, history
+                // write lands at wr_ptr+1 (write port above).
+                wr_ptr   <= wr_ptr + 6'd1;
                 phase    <= PHASE0;
-                mac_step <= 5'd0;
-                accum_l  <= 56'd0;
-                accum_r  <= 56'd0;
-            end
-
-            // Mid-Frame trigger: Phase 1 (half-band pure delay, see below)
-            if (bit_cnt_i == MID_FRAME_BIT && phase == PHASE_IDLE) begin
-                phase    <= PHASE1;
-                mac_step <= 5'd0;
-            end
-
-            // Phase 0 MAC, pipelined: mac_step issues the BRAM read for
-            // history[mac_step]; the product for step k accumulates on the
-            // following edge when rd_data holds history[k].
-            if (phase == PHASE0) begin
-                if (mac_step >= 5'd1 && mac_step <= PHASE0_TAPS) begin
+                mac_step <= 7'd1;
+                accum_l  <= bypass_prod_l;
+                accum_r  <= bypass_prod_r;
+            end else if (phase == PHASE0) begin
+                if (mac_step < PHASE0_TAPS) begin
                     accum_l <= accum_l + 56'($signed(rd_data_l) *
-                                             $signed(INVERSE_SINC ? coeff_p0_is(mac_step - 5'd1) : coeff_p0(mac_step - 5'd1)));
+                                             $signed(coeff_cur));
                     accum_r <= accum_r + 56'($signed(rd_data_r) *
-                                             $signed(INVERSE_SINC ? coeff_p0_is(mac_step - 5'd1) : coeff_p0(mac_step - 5'd1)));
-                end
-                if (mac_step == PHASE0_TAPS + 5'd1) begin
-                    // One edge after the last product landed in accum.
-                    phase0_l <= sat_trunc(accum_l);
-                    phase0_r <= sat_trunc(accum_r);
-                    phase    <= PHASE_IDLE;
-                    mac_step <= 5'd0;
+                                             $signed(coeff_cur));
+                    mac_step <= mac_step + 7'd1;
                 end else begin
-                    mac_step <= mac_step + 5'd1;
+                    // Phase 0 done: load output directly (sampled by DSP
+                    // at bit_cnt 33; quiet from here to the next frame
+                    // except the 2-cycle phase-1 capture below).
+                    left_data_o  <= sat_trunc(accum_l);
+                    right_data_o <= sat_trunc(accum_r);
+                    phase    <= PHASE1;
+                    mac_step <= 7'd0;
                 end
             end else if (phase == PHASE1) begin
                 // Half-band phase 1 is a pure delay: all coeff_p1 are zero
-                // except center coeff_p1[11] = 1.0 (sim/check_coeff_drift.py
-                // verifies), so phase1 = history[11] via the BRAM read.
-                if (mac_step == 5'd1) begin
+                // except center coeff_p1[31] = 1.0 (sim/check_coeff_drift.py
+                // verifies), so phase1 = history[31] via the BRAM read.
+                if (mac_step == 7'd1) begin
                     phase1_l <= rd_data_l;
                     phase1_r <= rd_data_r;
                     phase    <= PHASE_IDLE;
-                    mac_step <= 5'd0;
+                    mac_step <= 7'd0;
                 end else begin
-                    mac_step <= mac_step + 5'd1;
+                    mac_step <= mac_step + 7'd1;
                 end
             end
-
         end
     end
 

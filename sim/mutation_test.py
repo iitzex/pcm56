@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS = [
     ("FIR coefficient typo",
-     "rtl/oversampler_fir.sv", "25'sd5324512", "25'sd5324513",
+     "rtl/oversampler_fir.sv", "25'sd5334517", "25'sd5334518",
      ["make", "sim_coeff"]),
     ("DSP truncation off by one",
      "rtl/audio_dsp.sv", "sat_l[IN_WIDTH-1 : TRUNC_BITS]",

@@ -68,7 +68,7 @@ module i2s_tb;
     // --------------------------------------------------------------------------
     // Pattern Definitions
     // --------------------------------------------------------------------------
-    localparam time CHECK_START_TIME = 280000; // after FIR history fills (24 frames)
+    localparam time CHECK_START_TIME = 800000; // after FIR history fills (64 frames + FIFO)
     localparam int DITHER_TOLERANCE = 128; // dither + FIR phase0 DC gain
 
     logic [23:0] left_pattern  = 24'hA5A5F0; // First 16-bit: A5A5 (F0 is truncated)
@@ -142,7 +142,7 @@ module i2s_tb;
         data_i2s = 1'b0;
         #1200; // Let POR release and settle
 
-        repeat (40) begin
+        repeat (110) begin
             // Left Channel (lrck_i2s = 0)
             @(negedge bck);
             lrck_i2s = 1'b0;
@@ -162,7 +162,7 @@ module i2s_tb;
         data_lj = 1'b0;
         #1200;
 
-        repeat (40) begin
+        repeat (110) begin
             // Left Channel (lrck_lj = 1)
             @(negedge bck);
             lrck_lj = 1'b1;

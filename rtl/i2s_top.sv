@@ -156,32 +156,11 @@ module i2s_top #(
 `endif
 
     // --------------------------------------------------------------------------
-    // Gated FIR Clock — MAC compute shifted away from BCK output edges
-    // DCCA CE = stage_pos_ce delayed by 1 MCK → FIR computes between BCK edges
+    // FIR runs on mck_buf: the 127-tap phase-0 MAC bursts at MCK rate for
+    // ~65 cycles after frame arrival, then stays quiet (see
+    // rtl/oversampler_fir.sv). Output BCK/SDO/LE are ODDR-reclocked from
+    // mck_buf, so MAC switching does not modulate the serial edges.
     // --------------------------------------------------------------------------
-    logic fir_clk;
-    logic stage_pos_ce_q;
-    always_ff @(posedge mck_buf) stage_pos_ce_q <= clean_bck_pos_ce;
-`ifdef SYNTHESIS
-    DCCA dcca_fir (
-        .CLKI(mck_buf),
-        .CE(stage_pos_ce_q),
-        .CLKO(fir_clk)
-    );
-`else
-    // Behavioral gated clock matching the synthesized DCCA behavior: one
-    // fir_clk pulse per BCK step, rising 1 MCK after clean_bck_pos_ce (i.e.
-    // after clean_bit_cnt has incremented). Tying fir_clk to mck_buf instead
-    // would let the FIR sample stage_frame_done_fir (held for 4 MCK cycles)
-    // four times per frame and shift its history 4x, so simulation would not
-    // represent the synthesized design.
-    logic fir_clk_r = 1'b0;
-    always_ff @(posedge mck_buf or posedge rst_mck) begin
-        if (rst_mck) fir_clk_r <= 1'b0;
-        else         fir_clk_r <= stage_pos_ce_q;
-    end
-    assign fir_clk = fir_clk_r;
-`endif
 
     // 4. Asynchronous BRAM FIFO (Elastic Buffer for Jitter Isolation)
     logic [47:0] fifo_din;
@@ -365,7 +344,7 @@ module i2s_top #(
             assign stage_right_in   = fifo_dout[23:0];
             assign stage_frame_done = clean_frame_done && fifo_output_valid;
 
-            // Registered frame_done extends 1-cycle pulse for FIR gated clock
+            // Registered frame_done: held during bit_cnt 0, FIR edge-detects it
             always_ff @(posedge mck_buf or posedge rst_mck) begin
                 if (rst_mck) stage_frame_done_fir <= 1'b0;
                 else if (clean_bck_pos_ce) stage_frame_done_fir <= stage_frame_done;
@@ -385,9 +364,8 @@ module i2s_top #(
         end
     endgenerate
 
-    // 5. 2x Oversampling FIR Module (Stage 0.5 - 47-Tap Half-Band)
-    // Runs on gated fir_clk — MAC compute shifted away from BCK output edges
-    // clk_en_i=1 since the clock itself only fires when FIR should compute
+    // 5. 2x Oversampling FIR Module (Stage 0.5 - 127-Tap Half-Band)
+    // MCK-rate MAC burst after frame arrival, quiet for the rest of frame
     logic [23:0] os_left_data;
     logic [23:0] os_right_data;
 
@@ -395,7 +373,7 @@ module i2s_top #(
         .WIDTH(24),
         .INVERSE_SINC(INVERSE_SINC)
     ) oversampler_inst (
-        .clk_i(fir_clk),
+        .clk_i(mck_buf),
         .rst_i(active_rst),
         .clk_en_i(1'b1),
         .frame_done_i(stage_frame_done_fir),

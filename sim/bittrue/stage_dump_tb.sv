@@ -175,9 +175,9 @@ module stage_dump_tb;
         end
     end
 
-    // FIR input: value shifted into history on frame_done.
-    always @(posedge dut.fir_clk) begin
-        if (started && dut.stage_frame_done_fir) begin
+    // FIR input: value shifted into history on frame trigger (MCK burst).
+    always @(posedge mck) begin
+        if (started && dut.oversampler_inst.frame_trigger) begin
             check_x({dut.stage_left_in, dut.stage_right_in}, "fir_in");
             $fwrite(fd_fir_in, "%0d %0d %0d\n", n_fir_in,
                     $signed(dut.stage_left_in), $signed(dut.stage_right_in));

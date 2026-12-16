@@ -4,10 +4,10 @@
 // sim/gen_fir_vectors.py, which parses the coefficients from the RTL and
 // models the MAC/saturation in exact integer arithmetic.
 //
-// Drive discipline mimics the synthesized gated fir_clk: one clk_en cycle per
-// bit_cnt step, frame_done is a single-cycle pulse. (In i2s_top simulation
-// fir_clk is tied to mck and frame_done_fir is held for 4 mck cycles, so the
-// top-level TB does not exercise this module the way synthesis clocks it.)
+// Drive discipline mimics i2s_top: clk is MCK, bit_cnt advances every
+// MCK_PER_BCK cycles, frame_done is held during bit_cnt 0 (FIR edge-detects
+// it). Two passes: 256Fs (4 MCK/BCK) and 128Fs (2 MCK/BCK, tightest MAC
+// budget: phase 0 must finish within the 66 MCK cycles to dsp bit_cnt 33).
 module fir_golden_tb;
 
     logic        clk = 1'b0;
@@ -51,34 +51,47 @@ module fir_golden_tb;
         #1;
     endtask
 
+    task automatic run_pass(input int cpb, input int check_from);
+        // check_from: BRAM history is not cleared by reset (initial/GSR
+        // only), so the second pass skips checks during the 70 zero-flush
+        // frames at the head of the vector file.
+        // Reset between passes so history starts zeroed like the vectors.
+        @(negedge clk) rst = 1'b1;
+        bit_cnt = 6'd63;
+        frame_done = 1'b0;
+        repeat (2) @(posedge clk);
+        @(negedge clk) rst = 1'b0;
+        for (int i = 0; i < n_frames; i++) begin
+            left_in  = vec[1 + i*6 + 0];
+            right_in = vec[1 + i*6 + 1];
+            for (int c = 0; c < cpb; c++) cycle(6'd0, 1'b1);   // frame arrival
+            for (int b = 1; b <= 31; b++)
+                for (int c = 0; c < cpb; c++) cycle(b[5:0], 1'b0);
+            for (int c = 0; c < cpb; c++) cycle(6'd32, 1'b0);
+            if (i >= check_from)
+                check("phase0", i, left_out, vec[1 + i*6 + 2],
+                                   right_out, vec[1 + i*6 + 3]);
+            for (int b = 33; b <= 63; b++)
+                for (int c = 0; c < cpb; c++) cycle(b[5:0], 1'b0);
+            cycle(6'd0, 1'b0);                     // phase1 -> output
+            if (i >= check_from)
+                check("phase1", i, left_out, vec[1 + i*6 + 4],
+                                   right_out, vec[1 + i*6 + 5]);
+        end
+    endtask
+
     initial begin
         $readmemh("build/fir_vectors.hex", vec);
         n_frames = vec[0];
         if (n_frames <= 0 || n_frames > MAX_FRAMES)
             $fatal(1, "[FIR] bad vector count %0d", n_frames);
 
-        repeat (2) @(posedge clk);
-        @(negedge clk) rst = 1'b0;
-
-        for (int i = 0; i < n_frames; i++) begin
-            left_in  = vec[1 + i*6 + 0];
-            right_in = vec[1 + i*6 + 1];
-            cycle(6'd63, 1'b1);                    // frame arrival: shift history
-            for (int b = 1; b <= 26; b++)          // 24 MAC steps + BRAM pipe + latch
-                cycle(b[5:0], 1'b0);
-            cycle(6'd32, 1'b0);                    // phase0 -> output, start phase1
-            check("phase0", i, left_out, vec[1 + i*6 + 2],
-                               right_out, vec[1 + i*6 + 3]);
-            for (int b = 33; b <= 34; b++)         // phase1 bypass latch
-                cycle(b[5:0], 1'b0);
-            cycle(6'd0, 1'b0);                     // phase1 -> output
-            check("phase1", i, left_out, vec[1 + i*6 + 4],
-                               right_out, vec[1 + i*6 + 5]);
-        end
+        run_pass(4, 0);    // 256Fs
+        run_pass(2, 70);   // 128Fs, after zero-flush
 
         if (errors != 0)
             $fatal(1, "[FIR] FAIL: %0d/%0d checks mismatched", errors, checks);
-        $display("[FIR] PASS: %0d frames, %0d phase checks, exact match",
+        $display("[FIR] PASS: %0d frames x2 clock ratios, %0d phase checks, exact match",
                  n_frames, checks);
         $finish;
     end

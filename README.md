@@ -12,7 +12,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
   - Write domain: incoming BCK (jittery)
   - Read domain: local MCK (clean, via Amanero)
   - **Automatic fill-level recentering**: repeats a sample when FIFO approaches empty and drops one (extra mid-frame read) when it approaches full, preventing long-term drift with asynchronous clock sources
-- **47-tap half-band FIR 2x oversampler** (passband -0.13..+0.05 dB to 0.45*Fs, stopband max -36.8 dB from 0.55*Fs; no inverse-sinc compensation, so DAC ZOH droop remains), running on a gated clock shifted away from BCK edges
+- **127-tap half-band FIR 2x oversampler** (passband -0.0003..+0.0002 dB to 20 kHz, stopband max -89.3 dB from 24.1 kHz at 44.1 kHz in; no inverse-sinc compensation by default, so DAC ZOH droop remains), MAC bursts at MCK rate after frame arrival, then quiet
 - **Audio DSP pipeline**: 24-bit → 16-bit with TPDF dither + 1st-order error-feedback noise shaping
 - **PCM56 serial transmitter** with synchronous clock-enable architecture
 - **Output reclocking**: BCK outputs driven via ODDRX1F + DCCA global clock buffer for low-jitter DAC interface
@@ -51,8 +51,8 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
  │    almost_full  ──► extra mid-frame read, drop 1 word (decrease fill)                   │ │
  │    almost_empty ──► repeat one FIFO word (increase fill)                 │ │
  │                                                                          │ │
- │  FIR Filter (2x OS, 47-tap polyphase half-band)                        │ │
- │    on gated fir_clk (DCCA CE, shifted off BCK edges)                    │ │
+ │  FIR Filter (2x OS, 127-tap polyphase half-band)                        │ │
+ │    MCK-rate MAC burst (~65 cycles), then quiet                    │ │
  │                                                                          │ │
  │  Audio DSP: TPDF dither + 1st-order error-feedback noise shaper          │ │
  │                                                                          │ │
@@ -74,7 +74,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
 - `rtl/i2s_receiver.sv` — I2S / Left-Justified serial audio capture
 - `rtl/input_sync.sv` — Double-flop input synchronizers
 - `rtl/timing_gen.sv` — Clean BCK/LRCK generation from MCK
-- `rtl/oversampler_fir.sv` — 47-tap polyphase half-band FIR (coefficients: sim/design_fir_coeffs.py)
+- `rtl/oversampler_fir.sv` — 127-tap polyphase half-band FIR (coefficients: sim/design_fir_coeffs.py)
 - `rtl/audio_dsp.sv` — TPDF dither + 1st-order noise shaper
 - `rtl/pcm56_transmitter.sv` — PCM56 serial interface driver
 - `rtl/reset_sync.sv` — Power-on reset with domain-specific deassertion
@@ -146,8 +146,8 @@ MIT. See LICENSE file.
 - `ENABLE_OS` 2x FIR oversampling; `ENABLE_FIFO` async FIFO isolation.
 - `MCK_PER_BCK` 2/4/8 = MCK 128/256/512Fs.
 - `INVERSE_SINC` 1 = FIR ZOH droop compensation coefficients
-  (passband total -0.21..+0.01 dB, stopband -21.9 dB; default flat
-  passband, stopband -36.8 dB, 20 kHz total -0.98 dB at 44.1 kHz in).
+  (passband total -0.36..0.00 dB, stopband -27.1 dB; default flat
+  passband, stopband -89.3 dB, 20 kHz total -0.75 dB at 44.1 kHz in).
 - `FIFO_PREFILL` frames to prefill before unmute (0 = off).
 - `RX_WIDTH` input word width 16/20/24 (left-justified into 24);
   `SLOT_BITS` 32 (64Fs BCK) or 24 (48Fs).

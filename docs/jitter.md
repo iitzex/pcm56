@@ -11,9 +11,9 @@
   lookahead so its transitions coincide with the internal clean_bck;
   SDO/LE transitions land 1 MCK (or 1/4 BCK at 128Fs) after the internal
   update, centered in the BCK period.
-- The FIR MAC runs on a DCCA gated clock one MCK after each BCK posedge,
-  keeping switching activity away from the BCK rising edge that latches
-  data into the PCM56.
+- The FIR MAC bursts at MCK rate for ~65 cycles after frame arrival
+  (127-tap phase 0), then stays quiet for the rest of the frame; output
+  edges come from ODDR cells on mck_buf, not fabric logic.
 
 ## Remaining jitter terms, in likely order of importance
 

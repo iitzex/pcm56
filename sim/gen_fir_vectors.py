@@ -31,7 +31,7 @@ def parse_coeffs(inverse_sinc=False):
         body = re.search(rf"function automatic logic signed \[24:0\] {name};(.*?)endfunction",
                          text, re.S).group(1)
         vals = {}
-        for idx, expr in re.findall(r"5'd(\d+):\s*\w+ = ([^;]+);", body):
+        for idx, expr in re.findall(r"6'd(\d+):\s*\w+ = ([^;]+);", body):
             expr = expr.strip()
             m = re.fullmatch(r"25'sd0 - 25'sd(\d+)", expr)
             if m:
@@ -65,11 +65,11 @@ def golden(frames, p0, p1):
 
 def stimulus(p0, p1):
     frames = []
-    frames += [(0, 0)] * 20                                   # flush / zero state
-    frames += [(0x400000, -0x400000)] + [(0, 0)] * 20         # impulse both signs
-    frames += [(MAX24, MIN24)] * 24                           # DC full scale
+    frames += [(0, 0)] * 70                                   # flush / zero state
+    frames += [(0x400000, -0x400000)] + [(0, 0)] * 70         # impulse both signs
+    frames += [(MAX24, MIN24)] * 70                           # DC full scale
     frames += [(0x600000 if i % 2 == 0 else -0x600000,
-                -0x600000 if i % 2 == 0 else 0x600000) for i in range(24)]  # Nyquist
+                -0x600000 if i % 2 == 0 else 0x600000) for i in range(70)]  # Nyquist
     frames += [(i * 0x10000 - 0x400000, 0x400000 - i * 0x10000) for i in range(32)]  # ramp
     # Saturation-directed: history aligned with coefficient signs at the last frame
     neg = lambda v: max(MIN24, min(MAX24, -v))  # -MIN24 is not representable
@@ -106,7 +106,7 @@ def report_response(p0, p1):
 def main():
     out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build" / "fir_vectors.hex"
     p0, p1 = parse_coeffs()
-    assert len(p0) == 24 and len(p1) == 23, (len(p0), len(p1))
+    assert len(p0) == 64 and len(p1) == 63, (len(p0), len(p1))
     report_response(p0, p1)
     frames = stimulus(p0, p1)
     assert all(MIN24 <= v <= MAX24 for frame in frames for v in frame)

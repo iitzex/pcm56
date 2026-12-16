@@ -3,7 +3,7 @@
 // output decoded back to 16-bit samples (build/os_decoded.txt) for exact
 // comparison against the FIR golden model by sim/check_os_output.py.
 //
-// The RTL simulation model generates a behavioral gated fir_clk matching the
+// The FIR MAC bursts at MCK rate after frame arrival (see oversampler_fir).
 // synthesized DCCA clock (one edge per BCK step); this TB relies on it, so it
 // also regression-tests that model against the golden sequence.
 module os_top_tb;

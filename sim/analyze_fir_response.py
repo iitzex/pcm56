@@ -10,9 +10,10 @@ candidates for comparison (see sim/design_fir_coeffs.py).
 
 History: the original 31-tap coefficients had a factor-of-two cutoff error
 (-6 dB at 0.254*Fs_in instead of Fs_in/2, found 2026-12-15; MAC arithmetic
-itself was exact). They were replaced the same day by the current 47-tap
-half-band design: passband -0.13..+0.05 dB to 0.45*Fs_in, -6.02 dB at
-Fs_in/2, stopband max -36.8 dB from 0.55*Fs_in, no inverse-sinc boost.
+itself was exact). They were replaced the same day by a 47-tap half-band
+design (stopband -36.8 dB), upgraded 2026-12-16 to the current 127-tap
+design: passband -0.0003..+0.0002 dB to 20 kHz, -6.02 dB at Fs_in/2,
+stopband max -89.3 dB from 24.1 kHz at 44.1 kHz in.
 """
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ def interleave(p0, p1):
     return np.array(h) / 2**23
 
 
-def halfband_ls(ntaps, fp=0.225, fsb=0.275):
+def halfband_ls(ntaps, fp=20 / 88.2, fsb=24.1 / 88.2):
     """Half-band interpolation filter (DC gain 2) by weighted least squares.
     Center tap = 1, even-offset taps = 0, odd-offset taps solved for."""
     c = (ntaps - 1) // 2
@@ -52,6 +53,29 @@ def halfband_ls(ntaps, fp=0.225, fsb=0.275):
     return h
 
 
+def halfband_ls_is(ntaps, fp=20 / 88.2, fsb=24.1 / 88.2):
+    """Inverse-sinc variant: passband target (pi*f)/sin(pi*f) (ZOH droop
+    compensation at the 2x output rate), same half-band constraints.
+    Phase 1 stays a pure delay, so only about half the droop is recovered."""
+    c = (ntaps - 1) // 2
+    offs = list(range(1, c + 1, 2))
+    fpass = np.linspace(0, fp, 400)
+    fstop = np.linspace(fsb, 0.5, 400)
+    gain = np.ones_like(fpass)
+    nz = fpass > 0
+    gain[nz] = (np.pi * fpass[nz]) / np.sin(np.pi * fpass[nz])
+    a_mat = lambda f: 2 * np.cos(2 * np.pi * np.outer(f, offs))  # noqa: E731
+    mat = np.vstack([a_mat(fpass), a_mat(fstop)])
+    y = np.concatenate([2 * gain - 1, np.full(len(fstop), -1.0)])
+    a, *_ = np.linalg.lstsq(mat, y, rcond=None)
+    h = np.zeros(ntaps)
+    h[c] = 1.0
+    for off, v in zip(offs, a):
+        h[c - off] = v
+        h[c + off] = v
+    return h
+
+
 def report(h, label):
     w, resp = freqz(h, worN=16384)
     f = w / (2 * np.pi)                      # cycles per output sample
@@ -61,9 +85,9 @@ def report(h, label):
     for fin in (0.1, 0.2, 0.3, 0.4, 0.4535, 0.5, 0.6, 0.8):
         i = np.argmin(abs(f - fin / 2))
         print(f"  {fin:.4f}*Fs_in  {g[i]:7.2f} dB")
-    pb, sb = g[f <= 0.225], g[f >= 0.275]
-    print(f"  passband <=0.45*Fs_in: {pb.min():.2f}..{pb.max():.2f} dB, "
-          f"stopband >=0.55*Fs_in max: {sb.max():.1f} dB")
+    pb, sb = g[f <= 20 / 88.2], g[f >= 24.1 / 88.2]
+    print(f"  passband 0-20kHz@44.1k: {pb.min():.4f}..{pb.max():.4f} dB, "
+          f"stopband >=24.1kHz max: {sb.max():.1f} dB")
     for db in (-3, -6):
         i = int(np.argmax(g < db))
         print(f"  {db} dB point: {2 * f[i]:.4f}*Fs_in")
@@ -77,8 +101,8 @@ def main():
           f"(half-band interpolator center should be ~1.0)")
     report(h, "CURRENT RTL coefficients")
     print()
-    print("Half-band LS candidates for comparison (47 taps = current RTL):")
-    for nt in (31, 47, 63):
+    print("Half-band LS candidates for comparison (127 taps = current RTL):")
+    for nt in (47, 95, 127):
         report(halfband_ls(nt), f"half-band LS {nt} taps")
 
 
