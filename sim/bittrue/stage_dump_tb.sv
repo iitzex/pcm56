@@ -44,9 +44,11 @@ module stage_dump_tb;
     localparam int INVERSE_SINC = 0;
 `endif
 `ifdef BT_PREFILL
-    localparam int FIFO_PREFILL = 64;
+    localparam int FIFO_PREFILL = 64;    // = half of 128-deep FIFO below
+    localparam int FIFO_ADDR_WIDTH = 7;
 `else
     localparam int FIFO_PREFILL = 0;
+    localparam int FIFO_ADDR_WIDTH = 12;
 `endif
 `ifdef BT_SLOT24_RX20
     localparam int RX_WIDTH = 20;
@@ -56,10 +58,16 @@ module stage_dump_tb;
     localparam int SLOT_BITS = 32;
 `endif
 
+`ifdef BT_XFADE_LOG2
+    localparam int XFADE_LOG2 = `BT_XFADE_LOG2;
+`else
+    localparam int XFADE_LOG2 = 2;   // production default (Tier 0)
+`endif
     i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(ENABLE_OS),
               .MCK_PER_BCK(MCK_PER_BCK), .INVERSE_SINC(INVERSE_SINC),
-              .FIFO_PREFILL(FIFO_PREFILL), .RX_WIDTH(RX_WIDTH),
-              .SLOT_BITS(SLOT_BITS)) dut (
+              .FIFO_PREFILL(FIFO_PREFILL), .FIFO_ADDR_WIDTH(FIFO_ADDR_WIDTH),
+              .RX_WIDTH(RX_WIDTH),
+              .SLOT_BITS(SLOT_BITS), .SLIP_XFADE_LOG2(XFADE_LOG2)) dut (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
@@ -152,8 +160,8 @@ module stage_dump_tb;
     end
 
     // ---- stage probes ---------------------------------------------------------
-    int fd_rx, fd_fir_in, fd_dsp_in, fd_dsp_out, fd_tx;
-    int n_rx = 0, n_fir_in = 0, n_dsp = 0, n_tx = 0;
+    int fd_rx, fd_fir_in, fd_dsp_in, fd_dsp_out, fd_tx, fd_cond;
+    int n_rx = 0, n_fir_in = 0, n_dsp = 0, n_tx = 0, n_cond = 0;
     int x_errors = 0;
 
     task automatic check_x(input logic [63:0] val, input string what);
@@ -182,6 +190,32 @@ module stage_dump_tb;
             $fwrite(fd_fir_in, "%0d %0d %0d\n", n_fir_in,
                     $signed(dut.stage_left_in), $signed(dut.stage_right_in));
             n_fir_in++;
+        end
+    end
+
+    // Conditioning (dc_block bypass + slip_xfade) probe: capture inputs at
+    // cond_update edge, dump registered output one MCK later.
+    logic cond_pending = 1'b0;
+    logic [23:0] cond_in_l_q, cond_in_r_q;
+    logic cond_slip_q, cond_en_q;
+    logic [2:0] cond_log2_q;
+    always @(posedge mck) begin
+        if (cond_pending) begin
+            check_x({dut.cond_left, dut.cond_right}, "cond_out");
+            $fwrite(fd_cond, "%0d %0d %0d %0d %0d %0d %0d %0d\n", n_cond,
+                    $signed(cond_in_l_q), $signed(cond_in_r_q),
+                    cond_slip_q, cond_en_q, cond_log2_q,
+                    $signed(dut.cond_left), $signed(dut.cond_right));
+            n_cond++;
+            cond_pending <= 1'b0;
+        end
+        if (started && dut.cond_update) begin
+            cond_in_l_q <= dut.dc_left;
+            cond_in_r_q <= dut.dc_right;
+            cond_slip_q <= dut.slip_event;
+            cond_en_q   <= dut.cal_xfade_en;
+            cond_log2_q <= dut.cal_xfade_log2;
+            cond_pending <= 1'b1;
         end
     end
 
@@ -255,7 +289,8 @@ module stage_dump_tb;
         fd_dsp_in  = $fopen({outdir, "/dsp_in.txt"}, "w");
         fd_dsp_out = $fopen({outdir, "/dsp_out.txt"}, "w");
         fd_tx      = $fopen({outdir, "/tx.txt"}, "w");
-        if (!fd_rx || !fd_fir_in || !fd_dsp_in || !fd_dsp_out || !fd_tx)
+        fd_cond    = $fopen({outdir, "/cond.txt"}, "w");
+        if (!fd_rx || !fd_fir_in || !fd_dsp_in || !fd_dsp_out || !fd_tx || !fd_cond)
             $fatal(1, "[BITTRUE] cannot open dump files under build/bittrue/");
         // Same reset-edge sequence as os_top_tb (async-reset-dependent state).
         rst_n = 1'b0;
@@ -270,7 +305,7 @@ module stage_dump_tb;
         wait (tx_idx > n_frames + 30);
         repeat (40) @(posedge dut.clean_frame_done);
         $fclose(fd_rx); $fclose(fd_fir_in); $fclose(fd_dsp_in);
-        $fclose(fd_dsp_out); $fclose(fd_tx);
+        $fclose(fd_dsp_out); $fclose(fd_tx); $fclose(fd_cond);
         $display("[BITTRUE] dumped rx=%0d fir_in=%0d dsp=%0d tx=%0d from %0d stimulus frames",
                  n_rx, n_fir_in, n_dsp, n_tx, n_frames);
         if (x_errors != 0)

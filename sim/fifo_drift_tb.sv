@@ -6,14 +6,18 @@
 // (fifo_dout + fifo_output_valid at clean_frame_done) and classifies every
 // step as normal (+1), repeat (0) or drop (>1).
 //
-// Scenarios (rates exaggerated vs. real ppm drift so the 1024-deep FIFO
-// reaches its watermarks in simulation time):
-//   A nominal rate          : steady +1 steps
-//   B input at 0.5x         : repeats, no sequence loss, then recovery
-//   C input at 2x to almost_full, then nominal rate:
-//                             recentering must bring the fill back down and
-//                             output must resume. This is the scenario that
-//                             exposes whether fifo_drop actually reduces fill.
+// Tier 0 centered configuration at reduced depth (256, prefill 128,
+// watermarks 64/192, gross 240) so scenarios run in simulation time;
+// production depth is 4096 with the same ratios.
+//   A nominal               : primed at center, steady, no slips
+//   B input 0.5x            : fill falls to low watermark, single-slip
+//                             repeats at deficit rate, no sequence loss
+//   C input ~1.11x          : fill rises to high watermark, single-slip
+//                             drops, fill hovers at watermark (no burst
+//                             recenter to half depth)
+//   D input 2x (gross)      : bulk recenter under mute to center
+//   E digital silence       : off-center fill drains + re-primes
+//   F clock loss            : mute, drain + re-prime, resume centered
 module fifo_drift_tb;
 
     logic mck = 1'b0;
@@ -25,7 +29,8 @@ module fifo_drift_tb;
 
     real bck_half = 80.0;   // ns; nominal BCK period 160 = MCK(40)/4 in period terms
 
-    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(0)) dut (
+    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(0),
+              .FIFO_ADDR_WIDTH(8)) dut (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
@@ -33,7 +38,9 @@ module fifo_drift_tb;
     );
 
     always #20 mck = ~mck;
-    always #(bck_half) bck = ~bck;
+    logic bck_en = 1'b1;
+    logic zero_data = 1'b0;
+    always #(bck_half) if (bck_en) bck = ~bck;
 
     // ---- I2S source: sequence-numbered frames ------------------------------
     int tx_seq = 1;
@@ -53,8 +60,10 @@ module fifo_drift_tb;
 
     initial begin : source
         forever begin
-            send_slot(1'b0, {tx_seq[15:0], 8'h00});
-            send_slot(1'b1, {~tx_seq[15:0], 8'h00});
+            begin logic zf; zf = zero_data;
+            send_slot(1'b0, zf ? 24'd0 : {tx_seq[15:0], 8'h00});
+            send_slot(1'b1, zf ? 24'd0 : {~tx_seq[15:0], 8'h00});
+            end
             tx_seq++;
         end
     end
@@ -68,6 +77,11 @@ module fifo_drift_tb;
     int fill_now = 0, fill_max = 0;
     logic monitor_on = 1'b0;
     logic drop_pre = 1'b0;
+    int wr_cnt=0, drop_cnt=0, recenter_cnt=0;
+    logic recenter_d=0;
+    always @(posedge mck) begin recenter_d<=dut.fifo_recenter; if (dut.fifo_recenter && !recenter_d) recenter_cnt++; end
+    always @(posedge bck) if (dut.fifo_wr_en) wr_cnt++;
+    always @(posedge mck) if (dut.fifo_drop) drop_cnt++;
 
     always @(posedge mck) begin
         if (rst_n && dut.clean_frame_done) begin
@@ -76,18 +90,13 @@ module fifo_drift_tb;
             drop_pre = dut.fifo_drop;
             #1;
             out_frames++;
-            fill_now = (dut.jitter_fifo.wr_ptr - dut.jitter_fifo.rd_ptr) & 11'h7FF;
-            if (fill_now >= 1000 && out_frames % 50 == 0)
-                $display("[DRIFT] dbg frame=%0d fill=%0d af=%b af_s2=%b drop=%b valid=%b wr_fill=%0d",
-                         out_frames, fill_now, dut.fifo_almost_full, dut.fifo_af_s2,
-                         drop_pre, dut.fifo_output_valid,
-                         dut.jitter_fifo.wr_fill);
+            fill_now = (dut.jitter_fifo.wr_ptr - dut.jitter_fifo.rd_ptr) & 9'h1FF;
             if (fill_now > fill_max) fill_max = fill_now;
             if (monitor_on && dut.fifo_output_valid) begin
                 int seq;
                 seq = dut.fifo_dout[47:32];
                 if (seq != 0) begin
-                    if (dut.fifo_dout[23:8] !== ~seq[15:0]) chan_errors++;
+                    if (dut.fifo_dout[23:8] !== ~seq[15:0]) begin chan_errors++; $display("[DRIFT] chan err seq=%0d r=%h frame=%0d", seq, dut.fifo_dout[23:8], out_frames); end
                     consumed++;
                     if (prev_seq >= 0) begin
                         if (seq == prev_seq) repeats++;
@@ -127,74 +136,101 @@ module fifo_drift_tb;
         repeat (10) @(posedge mck);
         rst_n = 1'b1;
 
-        // ---- A: nominal -----------------------------------------------------
-        wait_out_frames(80);
+        // ---- A: nominal, primed at center ----------------------------------
+        wait_out_frames(200);              // prefill 128 + margin
         monitor_on = 1'b1;
         reset_counters;
         wait_out_frames(100);
         $display("[DRIFT] A nominal: consumed=%0d repeats=%0d drops=%0d fill=%0d",
                  consumed, repeats, dropped_samples, fill_now);
-        verdict(consumed >= 98 && repeats == 0 && dropped_samples == 0,
-                "A nominal rate is steady");
+        verdict(consumed >= 98 && repeats == 0 && dropped_samples == 0 &&
+                fill_now >= 110 && fill_now <= 146,
+                "A primed at center, nominal steady, no slips");
 
-        // ---- B: slow input 0.5x, then recovery ------------------------------
+        // ---- B: slow 0.5x: single-slip repeats at low watermark ------------
         reset_counters;
         bck_half = 160.0;
-        wait_out_frames(200);
+        wait_out_frames(400);
         $display("[DRIFT] B slow 0.5x: consumed=%0d repeats=%0d drops=%0d fill=%0d",
                  consumed, repeats, dropped_samples, fill_now);
-        verdict(repeats >= 50 && dropped_samples == 0,
-                "B slow input repeats without sequence loss");
+        verdict(repeats >= 50 && dropped_samples == 0 &&
+                fill_now >= 40 && fill_now <= 90,
+                "B repeats at low watermark, no sequence loss");
         bck_half = 80.0;
-        wait_out_frames(30);               // let fill rebuild past watermark
+        wait_out_frames(200);              // fill rebuilds toward center
         reset_counters;
         wait_out_frames(100);
-        $display("[DRIFT] B recovery: consumed=%0d repeats=%0d drops=%0d fill=%0d",
-                 consumed, repeats, dropped_samples, fill_now);
         verdict(consumed >= 98 && repeats == 0 && dropped_samples == 0,
                 "B recovery to nominal");
 
-        // ---- C: fast input 2x to almost_full, then nominal ------------------
+        // ---- C: fast ~1.11x: single-slip drops at high watermark ----------
         reset_counters;
-        bck_half = 40.0;
-        begin : fill_phase
-            int guard;
-            guard = 0;
-            while (fill_now < 1016 && guard < 4000) begin
-                wait_out_frames(10);
-                guard += 10;
-            end
-        end
-        $display("[DRIFT] C fill: fill=%0d fill_max=%0d consumed=%0d drops=%0d",
-                 fill_now, fill_max, consumed, dropped_samples);
-        verdict(fill_now >= 1016, "C fast input reaches almost_full watermark");
-
-        bck_half = 80.0;                   // back to nominal: must recenter
-        // Drops are rate-limited (1 per 16 frames) with hysteresis to half
-        // depth, so full recentering takes ~8000 frames. Output must keep
-        // flowing throughout, not mute.
-        reset_counters;
-        begin : recenter_phase
-            int guard;
-            guard = 0;
-            while (fill_now > 515 && guard < 14000) begin
-                wait_out_frames(100);
-                guard += 100;
-            end
-            $display("[DRIFT] C recenter: frames=%0d consumed=%0d drops=%0d fill=%0d",
-                     guard, consumed, dropped_samples, fill_now);
-            verdict(consumed >= guard - 2,
-                    "C output keeps flowing while recentering");
-            verdict(fill_now <= 515,
-                    "C fill recenters to half depth at nominal rate");
-        end
+        bck_half = 72.0;
+        wait_out_frames(1200);
+        $display("[DRIFT] C fast 1.11x: consumed=%0d repeats=%0d drops=%0d fill=%0d wr=%0d drop_pulses=%0d",
+                 consumed, repeats, dropped_samples, fill_now, wr_cnt, drop_cnt);
+        verdict(dropped_samples >= 3 && repeats == 0 &&
+                fill_now >= 170 && fill_now <= 215,
+                "C single-slip drops, fill hovers at high watermark");
+        bck_half = 80.0;
+        wait_out_frames(50);
         reset_counters;
         wait_out_frames(100);
-        $display("[DRIFT] C nominal-after-full: consumed=%0d/100 repeats=%0d drops=%0d fill=%0d",
-                 consumed, repeats, dropped_samples, fill_now);
         verdict(consumed >= 98 && dropped_samples == 0,
-                "C steady nominal after recentering");
+                "C steady nominal after fast input (no burst recenter)");
 
+        // ---- D: gross 2x: bulk recenter under mute --------------------------
+        reset_counters;
+        bck_half = 26.667;
+        wait_out_frames(300);
+        bck_half = 80.0;
+        wait_out_frames(200);
+        $display("[DRIFT] D gross: consumed=%0d drops=%0d fill=%0d recenter=%b armed=%b primed=%b",
+                 consumed, dropped_samples, fill_now, dut.fifo_recenter, dut.drop_armed, dut.fifo_primed);
+        $display("[DRIFT] D recenter entries=%0d", recenter_cnt);
+        verdict(recenter_cnt >= 1 && fill_now <= 215,
+                "D gross transient bulk-recenters under mute");
+        reset_counters;
+        wait_out_frames(100);
+        verdict(consumed >= 98 && dropped_samples == 0,
+                "D steady nominal after gross recenter");
+
+        // ---- E: digital silence recenter ------------------------------------
+        // Push fill off-center first (fast), then silence at nominal rate.
+        bck_half = 72.0;
+        wait_out_frames(900);
+        bck_half = 80.0;
+        begin int s0; s0 = tx_seq; while (tx_seq == s0) #100; end
+        zero_data = 1'b1;
+        wait_out_frames(2600);             // >2048 silent frames + re-prime
+        begin int s0; s0 = tx_seq; while (tx_seq == s0) #100; end
+        zero_data = 1'b0;
+        wait_out_frames(200);
+        $display("[DRIFT] E silence: fill=%0d", fill_now);
+        verdict(fill_now >= 100 && fill_now <= 160,
+                "E digital silence drains and re-primes to center");
+        prev_seq = -1;                     // seq jumped across silence drain
+        reset_counters;
+        wait_out_frames(100);
+        verdict(consumed >= 98 && repeats == 0 && dropped_samples == 0,
+                "E steady nominal after silence");
+
+        // ---- F: clock loss ---------------------------------------------------
+        bck_en = 1'b0;
+        wait_out_frames(100);              // watchdog mute + drain
+        verdict(dut.dbg_mute_o === 1'b1, "F clock loss mutes");
+        bck_en = 1'b1;
+        wait_out_frames(300);              // re-prime to center
+        $display("[DRIFT] F clock loss: fill=%0d mute=%b", fill_now, dut.dbg_mute_o);
+        verdict(fill_now >= 100 && fill_now <= 160 && dut.dbg_mute_o === 1'b0,
+                "F resume centered after clock loss");
+        prev_seq = -1;
+        reset_counters;
+        wait_out_frames(100);
+        verdict(consumed >= 98 && repeats == 0 && dropped_samples == 0,
+                "F steady nominal after clock loss");
+
+        $display("[DRIFT] seq_errors=%0d chan_errors=%0d", seq_errors, chan_errors);
         verdict(seq_errors == 0 && chan_errors == 0,
                 "sequence/channel integrity throughout");
 
@@ -205,7 +241,7 @@ module fifo_drift_tb;
     end
 
     initial begin
-        #200000000;
+        #400000000;
         $fatal(1, "[DRIFT] timeout (out_frames=%0d fill=%0d)", out_frames, fill_now);
     end
 endmodule

@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model import DspModel, FirModel  # noqa: E402
+from model import DspModel, FirModel, SlipXfadeModel  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMP = ROOT / "build" / "bittrue"
@@ -112,17 +112,36 @@ def main():
 
     results = []
     results.append(compare("rx  stimulus->receiver", stim, rx))
-    if DRIFT:
-        results.append(compare_fifo_drift(rx, fir_in))
+    # Conditioning stage (slip_xfade, registered output): exact sequential
+    # model compare; its output is the true FIR/NOS input.
+    cond_rows = load("cond.txt") if (DUMP / "cond.txt").exists() else []
+    if cond_rows:
+        cond_in = [(r[1], r[2]) for r in cond_rows]
+        cond_out = [(r[6], r[7]) for r in cond_rows]
+        if DRIFT:
+            results.append(compare_fifo_drift(rx, cond_in))
+        else:
+            results.append(compare("fifo rx->cond_in", rx, cond_in))
+        xf = SlipXfadeModel()
+        xf_expected = [xf.push(r[1], r[2], slip=bool(r[3]),
+                               en=bool(r[4]), log2_len=r[5])
+                       for r in cond_rows]
+        results.append(compare("cond slip_xfade exact", xf_expected,
+                               cond_out, lag_range=range(0, 1)))
+        fir_src = cond_out
     else:
-        results.append(compare("fifo rx->fir_in", rx, fir_in))
+        if DRIFT:
+            results.append(compare_fifo_drift(rx, fir_in))
+        else:
+            results.append(compare("fifo rx->fir_in", rx, fir_in))
+        fir_src = fir_in
 
     if MODE == "nos":
-        results.append(compare("fir bypass fir_in->dsp_in", fir_in, dsp_in))
+        results.append(compare("fir bypass cond->dsp_in", fir_src, dsp_in))
     else:
         fir = FirModel(inverse_sinc=INVERSE_SINC)
         fir_expected = []
-        for left, right in fir_in:
+        for left, right in fir_src:
             phase0, phase1 = fir.push(left, right)
             fir_expected += [phase0, phase1]
         results.append(compare("fir fir_in->dsp_in", fir_expected, dsp_in))

@@ -3,7 +3,7 @@
 
 Input: ila_read.py CSV (columns: index, ch0..ch3 as signed 32-bit words;
 the sample word is in ch0). Sample format:
-  {period_mck_cycles[15:0], fifo_fill[10:0], mute, valid, 3'b0}
+  {period_mck_cycles[15:0], fifo_fill[12:0], mute, valid, slip}
 
 Reports rate offset (ppm vs nominal MCK_PER_BCK*64 cycles/frame),
 period jitter (std/min/max in MCK cycles and ns), and FIFO fill range
@@ -22,9 +22,10 @@ def load(path):
             word = int(row["ch0"]) & 0xFFFFFFFF
             rows.append({
                 "period": word >> 16,
-                "fill": (word >> 5) & 0x7FF,
-                "mute": (word >> 4) & 1,
-                "valid": (word >> 3) & 1,
+                "fill": (word >> 3) & 0x1FFF,
+                "mute": (word >> 2) & 1,
+                "valid": (word >> 1) & 1,
+                "slip": word & 1,
             })
     return rows
 
@@ -61,9 +62,11 @@ def main():
           f"first {fills[0]} last {fills[-1]}, "
           f"trend {slope:+.2f} frames/s")
     if slope != 0:
-        margin = (1024 - fills[-1]) if slope > 0 else fills[-1]
+        margin = (4096 - fills[-1]) if slope > 0 else fills[-1]
         print(f"[JITTER] at this trend, buffer margin exhausted in "
               f"~{margin / abs(slope):.1f} s before repeat/drop slip")
+    slips = sum(r["slip"] for r in rows)
+    print(f"[JITTER] slips in capture: {slips}")
     muted = sum(r["mute"] for r in rows)
     if muted:
         print(f"[JITTER] WARNING {muted} samples while muted")

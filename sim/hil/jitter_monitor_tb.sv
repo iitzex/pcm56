@@ -4,20 +4,22 @@
 // fill level; verify captured periods, min/max, and frame count.
 module jitter_monitor_tb;
     logic mck = 0, rst = 1, bck = 0, frame_done = 0;
-    logic [10:0] fill = 11'd500;
+    logic [12:0] fill = 13'd500;
+    logic slip = 0;
     wire sample_valid;
     wire [31:0] sample;
     wire [15:0] period_min, period_max;
-    wire [10:0] fill_min, fill_max;
+    wire [12:0] fill_min, fill_max;
+    wire [31:0] slip_count;
     wire [31:0] frame_count;
 
     jitter_monitor dut (
         .mck_i(mck), .rst_i(rst),
         .rx_frame_done_i(frame_done), .bck_i(bck),
-        .fifo_fill_i(fill), .fifo_valid_i(1'b1), .mute_i(1'b0),
+        .fifo_fill_i(fill), .slip_i(slip), .fifo_valid_i(1'b1), .mute_i(1'b0),
         .sample_valid_o(sample_valid), .sample_o(sample),
         .period_min_o(period_min), .period_max_o(period_max),
-        .fill_min_o(fill_min), .fill_max_o(fill_max),
+        .fill_min_o(fill_min), .fill_max_o(fill_max), .slip_count_o(slip_count),
         .frame_count_o(frame_count));
 
     always #20 mck = ~mck;   // 25 MHz MCK
@@ -39,7 +41,7 @@ module jitter_monitor_tb;
         frame_done = 1'b1;
         @(posedge bck);
         frame_done = 1'b0;
-        fill = fill + 11'd1;
+        fill = fill + 13'd1;
     endtask
 
     int errors = 0;
@@ -52,6 +54,9 @@ module jitter_monitor_tb;
         frame_pulse(252);
         frame_pulse(256);
         repeat (20) @(posedge mck);
+        @(negedge mck) slip = 1'b1;
+        @(negedge mck) slip = 1'b0;
+        repeat (4) @(posedge mck);
 
         if (n_seen != 4) begin
             errors++;
@@ -75,6 +80,14 @@ module jitter_monitor_tb;
         if (period_max - period_min < 3) begin
             errors++;
             $display("[JITTER] FAIL min=%0d max=%0d", period_min, period_max);
+        end
+        if (slip_count != 1) begin
+            errors++;
+            $display("[JITTER] FAIL slip_count=%0d expected 1", slip_count);
+        end
+        if (fill_min != 13'd501 || fill_max != 13'd504) begin
+            errors++;
+            $display("[JITTER] FAIL fill_min=%0d fill_max=%0d", fill_min, fill_max);
         end
         if (frame_count != 4) begin
             errors++;

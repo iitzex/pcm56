@@ -27,7 +27,7 @@ module i2s_tb;
     // UUT Instantiations
     // --------------------------------------------------------------------------
     // 1. I2S Receiver (FORMAT_I2S = 1)
-    i2s_top #(.FORMAT_I2S(1)) uut_i2s (
+    i2s_top #(.FORMAT_I2S(1), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) uut_i2s (
         .mck_i(mck),
         .rst_ni(rst_n),
         .lrck_i(lrck_i2s),
@@ -42,7 +42,7 @@ module i2s_tb;
     );
 
     // 2. Left-Justified Receiver (FORMAT_I2S = 0)
-    i2s_top #(.FORMAT_I2S(0)) uut_lj (
+    i2s_top #(.FORMAT_I2S(0), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) uut_lj (
         .mck_i(mck),
         .rst_ni(rst_n),
         .lrck_i(lrck_lj),

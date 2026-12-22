@@ -22,9 +22,12 @@
    low-phase-noise oscillator on a dedicated clock pin, clean supply,
    short termination. Do not insert the ECP5 PLL (adds jitter).
 2. **Sample-rate offset** between source and MCK: the FIFO absorbs it
-   until repeat/drop recentering slips one frame. Center the buffer
-   (`FIFO_PREFILL=512`) for maximum drift margin (~11.6 ms at 44.1 kHz
-   each way). True elimination needs a VCXO/PLL locking MCK to the
+   until a single-slip repeat/drop at the 1/4 / 3/4 watermark. The
+   4096-deep FIFO is prefilled to half depth by default, so drift
+   margin is ~1024 frames (~23 ms at 44.1 kHz) to the first slip and
+   ~2048 frames to either boundary (~39 min at 20 ppm); latency is
+   ~46 ms. Gross overfill, clock loss and long digital silence
+   bulk-recenter under mute instead. True elimination needs a VCXO/PLL locking MCK to the
    source, or an ASRC; neither is in this design.
 3. **Power/ground noise** from digital switching coupling into the
    oscillator and DAC analog supply: separate regulators/planes,
@@ -45,7 +48,7 @@ is already the clean one.
    (1 ns RMS at 20 kHz = -78 dB, 100 ps = -98 dB). Also gives THD+N/image.
 2. **FPGA monitor (drift/wander)**: build the HIL wrapper with
    CAPTURE_SRC=3, capture via JTAGG, run sim/hil/analyze_jitter.py.
-   Reports rate offset (ppm), period distribution, FIFO fill trend and
-   time-to-slip. Single-frame resolution is one BCK cycle; mean resolves ppm.
+   Reports rate offset (ppm), period distribution, FIFO fill trend,
+   slip count and time-to-slip. Single-frame resolution is one BCK cycle; mean resolves ppm.
 3. **Oscilloscope**: persistence eye on BCK/LE; TIE/jitter option if
    available measures MCK-derived edge jitter directly.

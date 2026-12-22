@@ -14,11 +14,13 @@ module soak_tb;
     wire [23:0] dsl, dsr, dil, dir;
     wire [15:0] dol, dor;
     wire dfd, ddu, dfv, dmute;
-    wire [10:0] dff;
+    wire [12:0] dff;
 `ifdef EXT_PREFILL
-    localparam int FIFO_PREFILL = 128;
+    localparam int FIFO_PREFILL = 128;   // = half of 256-deep FIFO below
+    localparam int FIFO_ADDR_WIDTH = 8;
 `else
     localparam int FIFO_PREFILL = 0;
+    localparam int FIFO_ADDR_WIDTH = 12;
 `endif
 `ifdef EXT_NOS
     localparam int ENABLE_OS = 0;
@@ -26,7 +28,7 @@ module soak_tb;
     localparam int ENABLE_OS = 1;
 `endif
     i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(ENABLE_OS),
-              .FIFO_PREFILL(FIFO_PREFILL)) dut (
+              .FIFO_PREFILL(FIFO_PREFILL), .FIFO_ADDR_WIDTH(FIFO_ADDR_WIDTH)) dut (
         .mck_i(mck), .rst_ni(rst_n), .lrck_i(lrck), .bck_i(bck),
         .data_i(data), .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
         .bck3_o(bck3), .le3_o(le3), .sdo3_o(sdo3),
@@ -67,7 +69,7 @@ module soak_tb;
             out_frames++;
             if (dff < fill_min) fill_min = dff;
             if (dff > fill_max) fill_max = dff;
-            if (dff > 1024) begin
+            if (dff > 4096) begin
                 errors++;
                 $display("[SOAK] fill overflow %0d", dff);
             end

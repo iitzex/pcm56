@@ -8,8 +8,8 @@ module reset_tb;
     wire [23:0] dsl, dsr, dil, dir;
     wire [15:0] dol, dor;
     wire dfd, ddu, dfv, dmute;
-    wire [10:0] dff;
-    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(1)) dut (
+    wire [12:0] dff;
+    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(1), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) dut (
         .mck_i(mck), .rst_ni(rst_n), .lrck_i(lrck), .bck_i(bck),
         .data_i(data), .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
         .bck3_o(bck3), .le3_o(le3), .sdo3_o(sdo3),

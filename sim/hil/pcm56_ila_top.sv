@@ -8,11 +8,11 @@
 //
 // ILA sample sources (CAPTURE_SRC parameter, one 32-bit word per strobe):
 //   0: {dsp_left[15:0], dsp_right[15:0]}        strobe = dsp_update (+1 MCK)
-//   1: {stage_left[23:0], fifo_fill[7:0]}       strobe = frame_done
+//   1: {stage_left[23:0], fifo_fill[12:5]}       strobe = frame_done
 //   2: {dsp_in_left[23:0], 5'd0, valid, fill[1:0]} strobe = dsp_update
 // Probe channels (instantaneous, JTCK-synchronized):
-//   ch0 {dsp_left, dsp_right}   ch1 {stage_left, fifo_fill[7:0]}
-//   ch2 {dsp_in_left, flags}    ch3 {stage_right, fifo_fill[7:0]}
+//   ch0 {dsp_left, dsp_right}   ch1 {stage_left, fifo_fill[12:5]}
+//   ch2 {dsp_in_left, flags}    ch3 {stage_right, fifo_fill[12:5]}
 // ILA channels follow at CHANNELS..CHANNELS+2 (status/data/status2);
 // host readout: ../ecp5-JTAGG/host/ila_read.py --channels 4 --out cap.csv
 //
@@ -54,7 +54,8 @@ module pcm56_ila_top #(
     logic        dbg_mute, dbg_rx_frame_done;
     logic        ila_frozen_int;
     logic        dbg_mck_buf;
-    logic [10:0] dbg_fifo_fill;
+    logic [12:0] dbg_fifo_fill;
+    logic        dbg_slip;
 
     i2s_top #(
         .FORMAT_I2S(FORMAT_I2S),
@@ -75,6 +76,7 @@ module pcm56_ila_top #(
         .dbg_frame_done_o(dbg_frame_done),
         .dbg_dsp_update_o(dbg_dsp_update),
         .dbg_fifo_fill_o(dbg_fifo_fill),
+        .dbg_slip_o(dbg_slip),
         .dbg_fifo_valid_o(dbg_fifo_valid),
         .dbg_mute_o(dbg_mute),
         .dbg_rx_frame_done_o(dbg_rx_frame_done),
@@ -88,11 +90,12 @@ module pcm56_ila_top #(
     jitter_monitor jitter_inst (
         .mck_i(dbg_mck_buf), .rst_i(!rst_ni),  // DCCA-buffered, not raw pin
         .rx_frame_done_i(dbg_rx_frame_done), .bck_i(bck_i),
-        .fifo_fill_i(dbg_fifo_fill), .fifo_valid_i(dbg_fifo_valid),
+        .fifo_fill_i(dbg_fifo_fill), .slip_i(dbg_slip),
+        .fifo_valid_i(dbg_fifo_valid),
         .mute_i(dbg_mute),
         .sample_valid_o(jitter_valid), .sample_o(jitter_sample),
         .period_min_o(), .period_max_o(),
-        .fill_min_o(), .fill_max_o(), .frame_count_o()
+        .fill_min_o(), .fill_max_o(), .slip_count_o(), .frame_count_o()
     );
 
     // Capture strobe/data: register one MCK after the event so the captured
@@ -103,7 +106,7 @@ module pcm56_ila_top #(
                           (CAPTURE_SRC == 1) ? dbg_frame_done : dbg_dsp_update;
     wire [31:0]  sample_mux =
         (CAPTURE_SRC == 3) ? jitter_sample :
-        (CAPTURE_SRC == 1) ? {dbg_stage_left, dbg_fifo_fill[7:0]} :
+        (CAPTURE_SRC == 1) ? {dbg_stage_left, dbg_fifo_fill[12:5]} :
         (CAPTURE_SRC == 2) ? {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
                               dbg_fifo_fill[1:0]} :
                              {dbg_dsp_left, dbg_dsp_right};
@@ -123,10 +126,10 @@ module pcm56_ila_top #(
     end
 
     wire [31:0] probe0 = {dbg_dsp_left, dbg_dsp_right};
-    wire [31:0] probe1 = {dbg_stage_left, dbg_fifo_fill[7:0]};
+    wire [31:0] probe1 = {dbg_stage_left, dbg_fifo_fill[12:5]};
     wire [31:0] probe2 = {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
                           dbg_fifo_fill[1:0]};
-    wire [31:0] probe3 = {dbg_stage_right, dbg_fifo_fill[7:0]};
+    wire [31:0] probe3 = {dbg_stage_right, dbg_fifo_fill[12:5]};
 
     // Auto arm/trigger so the board needs no extra wiring: arm once after
     // reset release, optionally trigger after AUTO_TRIGGER_SAMPLES samples.

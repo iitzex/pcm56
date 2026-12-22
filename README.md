@@ -8,7 +8,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
 ## Features
 
 - **I2S / Left-Justified input** with input synchronizers
-- **Async BRAM FIFO (1024 depth)** for clock domain crossing — decouples jittery I2S BCK from clean local master clock
+- **Async BRAM FIFO (4096 depth)** for clock domain crossing — decouples jittery I2S BCK from clean local master clock
   - Write domain: incoming BCK (jittery)
   - Read domain: local MCK (clean, via Amanero)
   - **Automatic fill-level recentering**: repeats a sample when FIFO approaches empty and drops one (extra mid-frame read) when it approaches full, preventing long-term drift with asynchronous clock sources
@@ -30,7 +30,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
                               │ 24-bit L/R                                     │
                               ▼                                                │
  ┌──────────────────────────────────────────────────────────────────────────┐ │
- │  Dirty Domain (BCK)              Async FIFO (1024×48bit, dual-clock BRAM)│ │
+ │  Dirty Domain (BCK)              Async FIFO (4096×48bit, dual-clock BRAM)│ │
  │  wr_clk = bck_i    ──────────►   ┌──────────────────────────────┐        │ │
  │                                   │  Gray-code pointers         │        │ │
  │                                   │  Dual 2-flop CDC sync      │        │ │
@@ -148,7 +148,14 @@ MIT. See LICENSE file.
 - `INVERSE_SINC` 1 = FIR ZOH droop compensation coefficients
   (passband total -0.36..0.00 dB, stopband -27.1 dB; default flat
   passband, stopband -89.3 dB, 20 kHz total -0.75 dB at 44.1 kHz in).
-- `FIFO_PREFILL` frames to prefill before unmute (0 = off).
+- `FIFO_ADDR_WIDTH` FIFO depth 2^n frames (default 12 = 4096);
+  `FIFO_PREFILL` frames to prefill before unmute (-1 = half depth,
+  default; 0 = off/legacy). Centered mode: single-slip drop at 3/4
+  depth / repeat at 1/4 depth (4-frame cooldown), bulk recenter under
+  mute only on gross overfill (>=15/16), clock loss, or >=2048 frames
+  of digital silence with off-center fill. Latency ~46 ms at 44.1 kHz.
+- `SLIP_XFADE_LOG2` slip crossfade length 2^n frames (default 2 = 4
+  frames, A/B in `sim/slip_xfade_ab.py`; 0 = off).
 - `RX_WIDTH` input word width 16/20/24 (left-justified into 24);
   `SLOT_BITS` 32 (64Fs BCK) or 24 (48Fs).
 - Clock-loss watchdog mutes to digital zero if no input frame arrives

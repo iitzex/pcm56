@@ -15,7 +15,7 @@ module os_top_tb;
     logic data = 1'b0;
     wire bck2, le2, sdo2, bck3, le3, sdo3;
 
-    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(1)) dut (
+    i2s_top #(.FORMAT_I2S(1), .ENABLE_FIFO(1), .ENABLE_OS(1), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) dut (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),

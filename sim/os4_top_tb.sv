@@ -43,7 +43,7 @@ module os4_top_tb;
 
     i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(1),
               .MCK_PER_BCK(MCK_PER_BCK),
-              .OS_FACTOR(4), .INVERSE_SINC(1)) dut (
+              .OS_FACTOR(4), .INVERSE_SINC(1), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) dut (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2), .le2_o(le2), .sdo2_o(sdo2),
@@ -53,7 +53,7 @@ module os4_top_tb;
     // LE low-2 A/B variant: protocol timing only, data not decoded.
     i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(1),
               .MCK_PER_BCK(MCK_PER_BCK),
-              .OS_FACTOR(4), .OS4_LE_LOW2(1)) dut_low2 (
+              .OS_FACTOR(4), .OS4_LE_LOW2(1), .FIFO_PREFILL(0), .SLIP_XFADE_LOG2(0)) dut_low2 (
         .mck_i(mck), .rst_ni(rst_n),
         .lrck_i(lrck), .bck_i(bck), .data_i(data),
         .bck2_o(bck2b), .le2_o(le2b), .sdo2_o(sdo2b),

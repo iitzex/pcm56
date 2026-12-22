@@ -16,7 +16,7 @@ must come from measurement; the framework ships with zeros.
 | 3 | Dither amplitude scale + NS coefficient tuning | `rtl/audio_dsp.sv`, reg 9 | 256/256 = unity |
 | 4 | 4x oversampling (A127 + 23-tap stage-2, four 16-BCK windows) | `rtl/oversampler2_fir.sv`, `OS_FACTOR=4` / `make os4` | off (OS2 default) |
 | 8 | Soft 2nd-order NS (1.2,-0.3) + HPDF dither | `rtl/audio_dsp.sv`, reg 12 | **on** (+1.0..2.5 dB SINAD model) |
-| 5 | FIFO slip crossfade concealment | `rtl/slip_xfade.sv`, reg 10 | off |
+| 5 | FIFO slip crossfade concealment | `rtl/slip_xfade.sv`, reg 10 | **on**, 4 frames (`SLIP_XFADE_LOG2=2`, A/B `sim/slip_xfade_ab.py`) |
 | 6 | DC blocker (dynamic-bias alternative that needs no analog subtraction) | `rtl/dc_block.sv`, reg 11 | off |
 | 7 | Calibration register file (build-time presets; JTAGG write path not yet integrated) | `rtl/calib_regs.sv` | neutral |
 

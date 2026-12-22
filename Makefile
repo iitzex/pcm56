@@ -307,7 +307,7 @@ sim_jitter:
 	@mkdir -p $(BUILD_DIR)
 	$(IVERILOG) -g2012 -o $(BUILD_DIR)/jitter_monitor_tb.vvp sim/hil/jitter_monitor.sv sim/hil/jitter_monitor_tb.sv
 	$(VVP) $(BUILD_DIR)/jitter_monitor_tb.vvp
-	@printf 'index,ch0,ch1,ch2,ch3\n0,%d,0,0,0\n1,%d,0,0,0\n2,%d,0,0,0\n3,%d,0,0,0\n' 	  $$(( (256<<16) | (500<<5) | 8 )) $$(( (258<<16) | (501<<5) | 8 )) 	  $$(( (254<<16) | (502<<5) | 8 )) $$(( (256<<16) | (503<<5) | 8 )) 	  > $(BUILD_DIR)/jitter_demo.csv
+	@printf 'index,ch0,ch1,ch2,ch3\n0,%d,0,0,0\n1,%d,0,0,0\n2,%d,0,0,0\n3,%d,0,0,0\n' 	  $$(( (256<<16) | (500<<3) | 2 )) $$(( (258<<16) | (501<<3) | 2 )) 	  $$(( (254<<16) | (502<<3) | 3 )) $$(( (256<<16) | (503<<3) | 2 )) 	  > $(BUILD_DIR)/jitter_demo.csv
 	python3 sim/hil/analyze_jitter.py $(BUILD_DIR)/jitter_demo.csv
 
 sim_hil:
@@ -328,9 +328,23 @@ synth_hil:
 sim_coeff:
 	python3 sim/check_coeff_drift.py
 
+# Tier-0 FIFO verification (2026-12-22): Python model random/boundary,
+# slip_xfade+jitter_monitor unit bit-true, Verilator RTL random sweep.
+sim_tier0_model:
+	python3 sim/tier0/model_random.py
+
+sim_tier0_xfade:
+	@mkdir -p $(BUILD_DIR)/tier0
+	$(IVERILOG) -g2012 -Wall -o $(BUILD_DIR)/tier0/xfade_unit_tb.vvp sim/tier0/xfade_unit_tb.sv rtl/slip_xfade.sv sim/hil/jitter_monitor.sv
+	$(VVP) $(BUILD_DIR)/tier0/xfade_unit_tb.vvp +out=$(BUILD_DIR)/tier0/xfade_dump.txt +seed=1 +frames=150000
+	python3 sim/tier0/check_xfade_dump.py $(BUILD_DIR)/tier0/xfade_dump.txt
+
+sim_tier0_random:
+	python3 sim/tier0/run_rtl_random.py --seeds-per-config 18 --jobs 3
+
 sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
 
-.PHONY: lint synth_hil all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all probe probe_flash reset ofl_info list_all
+.PHONY: lint synth_hil all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all sim_tier0_model sim_tier0_xfade sim_tier0_random probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)

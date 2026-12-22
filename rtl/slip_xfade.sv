@@ -15,7 +15,11 @@
 // oversampling FIR, which further smooths the residual. A new slip during
 // an active fade restarts the fade from the current output/slope.
 //
-// Bypass (en_i=0 or log2_len_i=0) is a pure mux, bit-identical to input.
+// Output is registered at update_i (one frame of latency): the blend
+// multipliers are then off the FIFO->FIR/DSP combinational path, which
+// failed MCK timing when the fade was enabled by default (Tier 0
+// synth eval, 2026-12-22). Bypass values are bit-identical to input,
+// just delayed by the same one frame as the faded path.
 // State (prev/last/slope) tracks even while bypassed so enabling
 // mid-stream starts from a valid trajectory.
 // ==============================================================================
@@ -47,7 +51,7 @@ module slip_xfade (
     wire [7:0] fade_len = 8'd1 << log2_clamped;
 
     // Extrapolated old trajectory at step k (k = fade_k+1 for this frame).
-    wire [7:0] k_next = slip_i ? 8'd1 : (fade_k + 8'd1);
+    wire [4:0] k_next = slip_i ? 5'd1 : (fade_k[4:0] + 5'd1);
     // On the slip frame itself the anchor is the live last/slope (k=1);
     // afterwards use the values frozen at fade start so the extrapolated
     // trajectory does not compound with the blended output.
@@ -55,22 +59,24 @@ module slip_xfade (
     wire signed [24:0] base_r = slip_i ? last_r : anchor_r;
     wire signed [24:0] bslope_l = slip_i ? slope_l : fslope_l;
     wire signed [24:0] bslope_r = slip_i ? slope_r : fslope_r;
-    wire signed [32:0] old_l = $signed({base_l[24], base_l}) +
+    // Widths sized to actual ranges (slope 25b, k<=16): old 30b,
+    // diff 31b, blend 36b. Wider datapaths cost MULT18s OS4 cannot spare.
+    wire signed [29:0] old_l = $signed({{5{base_l[24]}}, base_l}) +
                                $signed(bslope_l) * $signed({1'b0, k_next});
-    wire signed [32:0] old_r = $signed({base_r[24], base_r}) +
+    wire signed [29:0] old_r = $signed({{5{base_r[24]}}, base_r}) +
                                $signed(bslope_r) * $signed({1'b0, k_next});
-    wire signed [32:0] in_l = $signed({{9{left_data_i[23]}}, left_data_i});
-    wire signed [32:0] in_r = $signed({{9{right_data_i[23]}}, right_data_i});
+    wire signed [29:0] in_l = $signed({{6{left_data_i[23]}}, left_data_i});
+    wire signed [29:0] in_r = $signed({{6{right_data_i[23]}}, right_data_i});
 
-    wire signed [40:0] blend_l = old_l +
+    wire signed [35:0] blend_l = $signed({{6{old_l[29]}}, old_l}) +
         ((($signed(in_l - old_l)) * $signed({1'b0, k_next})) >>> log2_clamped);
-    wire signed [40:0] blend_r = old_r +
+    wire signed [35:0] blend_r = $signed({{6{old_r[29]}}, old_r}) +
         ((($signed(in_r - old_r)) * $signed({1'b0, k_next})) >>> log2_clamped);
 
-    function automatic logic [23:0] sat24(input logic signed [40:0] v);
-        if (v > 41'sd8388607)
+    function automatic logic [23:0] sat24(input logic signed [35:0] v);
+        if (v > 36'sd8388607)
             sat24 = 24'h7FFFFF;
-        else if (v < -41'sd8388608)
+        else if (v < -36'sd8388608)
             sat24 = 24'h800000;
         else
             sat24 = v[23:0];
@@ -80,8 +86,11 @@ module slip_xfade (
     wire [23:0] faded_l = sat24(blend_l);
     wire [23:0] faded_r = sat24(blend_r);
 
-    assign left_data_o  = do_fade ? faded_l : left_data_i;
-    assign right_data_o = do_fade ? faded_r : right_data_i;
+    wire [23:0] out_l = do_fade ? faded_l : left_data_i;
+    wire [23:0] out_r = do_fade ? faded_r : right_data_i;
+    logic [23:0] out_l_r = '0, out_r_r = '0;
+    assign left_data_o  = out_l_r;
+    assign right_data_o = out_r_r;
 
     always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
@@ -95,11 +104,15 @@ module slip_xfade (
             fslope_r <= '0;
             fade_k  <= 8'd0;
             fading  <= 1'b0;
+            out_l_r <= '0;
+            out_r_r <= '0;
         end else if (update_i) begin
-            slope_l <= $signed({left_data_o[23], left_data_o}) - last_l;
-            slope_r <= $signed({right_data_o[23], right_data_o}) - last_r;
-            last_l  <= $signed({left_data_o[23], left_data_o});
-            last_r  <= $signed({right_data_o[23], right_data_o});
+            out_l_r <= out_l;
+            out_r_r <= out_r;
+            slope_l <= $signed({out_l[23], out_l}) - last_l;
+            slope_r <= $signed({out_r[23], out_r}) - last_r;
+            last_l  <= $signed({out_l[23], out_l});
+            last_r  <= $signed({out_r[23], out_r});
             if (active && slip_i) begin
                 // (Re)start fade; this frame was k=1. Freeze anchor/slope
                 // (pre-slip trajectory) for the remaining steps.

@@ -10,7 +10,8 @@ module i2s_top #(
     parameter int ENABLE_FIFO= 1, // 1: Enable Async BRAM FIFO for Jitter Reduction
     parameter int MCK_PER_BCK= 4, // MCK/BCK ratio: 2=128Fs, 4=256Fs, 8=512Fs
     parameter int INVERSE_SINC= 0, // 1: FIR ZOH droop compensation
-    parameter int FIFO_PREFILL= 0, // frames to prefill before unmute (0=off)
+    parameter int FIFO_ADDR_WIDTH= 12, // FIFO depth 2^n frames (12=4096)
+    parameter int FIFO_PREFILL= -1, // frames to prefill before unmute (-1=half depth, 0=off)
     parameter int RX_WIDTH    = 24, // input word width (16/20/24), left-justified into 24
     parameter int SLOT_BITS   = 32, // input slot bits (32=64Fs BCK, 24=48Fs)
     // Software-only compensation framework (rtl/calib_regs.sv). All
@@ -20,7 +21,7 @@ module i2s_top #(
     parameter int CAL_OFF_R_Q8   = 0,
     parameter int CAL_GLITCH_L_Q8= 0, // zero-crossing pulse preset Q8.8
     parameter int CAL_GLITCH_R_Q8= 0,
-    parameter int SLIP_XFADE_LOG2= 0, // >0: enable slip crossfade, 2^n frames
+    parameter int SLIP_XFADE_LOG2= 2, // >0: enable slip crossfade, 2^n frames (A/B: sim/slip_xfade_ab.py)
     parameter int DC_BLOCK       = 0, // 1: enable DC blocker at reset
     parameter int NS2_HPDF       = 1, // 1: soft 2nd-order NS + HPDF dither (default; +1..2.5dB SINAD model)
     // Oversampling factor: 0 = legacy (ENABLE_OS ? 2 : 1), 1 = NOS,
@@ -72,7 +73,8 @@ module i2s_top #(
     output logic [15:0] dbg_dsp_right_o,
     output logic        dbg_frame_done_o,
     output logic        dbg_dsp_update_o,
-    output logic [10:0] dbg_fifo_fill_o,
+    output logic [FIFO_ADDR_WIDTH:0] dbg_fifo_fill_o,
+    output logic        dbg_slip_o,
     output logic        dbg_fifo_valid_o,
     output logic        dbg_mute_o,
     output logic        dbg_rx_frame_done_o,
@@ -89,6 +91,23 @@ module i2s_top #(
                                    (ENABLE_OS ? 2 : 1) : OS_FACTOR;
     localparam logic USE_OS   = (OS_FACTOR_EFF >= 2);
     localparam logic USE_OS4  = (OS_FACTOR_EFF == 4);
+    // FIFO sizing / watermarks (Tier 0, 2026-12-22): depth 4096 default,
+    // prefill to half depth so drift margin is symmetric (~46 ms at
+    // 44.1 kHz; ~39 min to a watermark at 20 ppm). Single-slip drop at
+    // 3/4 depth and repeat at 1/4 depth, each re-armed only after fill
+    // crosses back past the watermark, so slip rate tracks drift rate
+    // instead of bursting. Gross overfill (>=15/16) bulk-recenters
+    // under mute; clock loss / long digital silence drain + re-prime.
+    // FIFO_PREFILL=0 keeps legacy behaviour (no centering, watermark
+    // repeat/drop at almost_empty/almost_full) for test configurations.
+    localparam int FIFO_DEPTH = 1 << FIFO_ADDR_WIDTH;
+    localparam int FIFO_CENTER = FIFO_DEPTH / 2;
+    localparam int FIFO_PREFILL_EFF = (FIFO_PREFILL < 0) ? FIFO_CENTER
+                                                          : FIFO_PREFILL;
+    localparam logic FIFO_CENTERED = (FIFO_PREFILL_EFF != 0);
+    localparam int FIFO_HI_WM = FIFO_DEPTH * 3 / 4;
+    localparam int FIFO_LO_WM = FIFO_DEPTH / 4;
+    localparam int FIFO_GROSS_HI = FIFO_DEPTH * 15 / 16;
 
     // Unsupported combinations fail elaboration rather than silently
     // falling back: OS4 timing (stage-2 triggers, four dsp_update
@@ -224,7 +243,7 @@ module i2s_top #(
     logic        fifo_full;
     logic        fifo_almost_full;
     logic        fifo_almost_empty;
-    logic [10:0] fifo_rd_fill;
+    logic [FIFO_ADDR_WIDTH:0] fifo_rd_fill;
     
     logic        fifo_af_s1, fifo_af_s2;
     logic        fifo_ae_s1, fifo_ae_s2;
@@ -243,12 +262,65 @@ module i2s_top #(
     // Prefill: hold output muted (and don't drain) until the FIFO first
     // reaches FIFO_PREFILL frames, so playback starts from a centered
     // buffer instead of repeating frames at startup. 0 disables.
-    logic        fifo_primed = (FIFO_PREFILL == 0);
+    logic        mute_active = 1'b1;
+    // Digital-silence detector (BCK domain count, level synced to MCK):
+    // >=2048 consecutive all-zero input frames while fill is off-center
+    // requests a drain + re-prime, so a track gap re-centers the buffer
+    // for free (output is silent anyway; mute covers the drain).
+    logic [11:0] silence_cnt = 12'd0;
+    always_ff @(posedge bck_i or posedge rst_internal) begin
+        if (rst_internal)
+            silence_cnt <= 12'd0;
+        else if (rx_frame_done) begin
+            if (rx_left_data == 24'd0 && rx_right_data == 24'd0) begin
+                if (silence_cnt < 12'd2048) silence_cnt <= silence_cnt + 12'd1;
+            end else
+                silence_cnt <= 12'd0;
+        end
+    end
+    logic [1:0] silence_sync = 2'd0;
     always_ff @(posedge mck_buf or posedge rst_mck) begin
-        if (rst_mck)
-            fifo_primed <= (FIFO_PREFILL == 0);
-        else if (!fifo_primed && fifo_rd_fill >= FIFO_PREFILL[10:0])
+        if (rst_mck) silence_sync <= 2'd0;
+        else silence_sync <= {silence_sync[0], (silence_cnt >= 12'd2048)};
+    end
+    // Only when the re-prime target (FIFO_PREFILL_EFF) itself lies inside
+    // the center band: with an off-center prefill the drain+re-prime
+    // would land outside the band and retrigger forever under silence
+    // (found by sim/tier0 random sweep, prefill 64/190 at depth 256).
+    localparam logic SILENCE_RECENTER_OK =
+        (FIFO_PREFILL_EFF >= FIFO_CENTER - FIFO_CENTER/8) &&
+        (FIFO_PREFILL_EFF <= FIFO_CENTER + FIFO_CENTER/8);
+    wire silence_recenter_req = SILENCE_RECENTER_OK && silence_sync[1] &&
+        ((fifo_rd_fill > (FIFO_CENTER + FIFO_CENTER/8)) ||
+         (fifo_rd_fill < (FIFO_CENTER - FIFO_CENTER/8)));
+    logic        fifo_primed = (FIFO_PREFILL_EFF == 0);
+    logic        fifo_recenter = 1'b0; // mute + drain (gross/clock-loss/silence)
+    logic        fifo_recenter_all = 1'b0; // drain to empty, then re-prime
+    always_ff @(posedge mck_buf or posedge rst_mck) begin
+        if (rst_mck) begin
+            fifo_primed <= (FIFO_PREFILL_EFF == 0);
+            fifo_recenter <= 1'b0;
+            fifo_recenter_all <= 1'b0;
+        end else if (fifo_recenter) begin
+            if (fifo_recenter_all ? fifo_empty
+                                  : (fifo_rd_fill <= FIFO_CENTER[FIFO_ADDR_WIDTH:0])) begin
+                fifo_recenter <= 1'b0;
+                fifo_recenter_all <= 1'b0;
+                if (fifo_recenter_all)
+                    fifo_primed <= 1'b0; // refill to center before unmute
+            end
+        end else if (!fifo_primed &&
+                     fifo_rd_fill >= FIFO_PREFILL_EFF[FIFO_ADDR_WIDTH:0]) begin
             fifo_primed <= 1'b1;
+        end else if (USE_FIFO && FIFO_CENTERED && fifo_primed &&
+                     (mute_active || silence_recenter_req)) begin
+            fifo_recenter <= 1'b1;
+            fifo_recenter_all <= 1'b1;
+        end else if (USE_FIFO && FIFO_CENTERED && fifo_primed &&
+                     fifo_rd_fill >= FIFO_GROSS_HI[FIFO_ADDR_WIDTH:0]) begin
+            fifo_recenter <= 1'b1;
+            fifo_recenter_all <= 1'b0;
+        end
     end
 
     // Clock-loss watchdog: toggle on each received frame (BCK domain),
@@ -264,7 +336,6 @@ module i2s_top #(
     end
     logic [2:0] frame_sync = 3'd0;
     logic [12:0] mute_cnt = 13'd0;
-    logic        mute_active = 1'b1;
     always_ff @(posedge mck_buf or posedge rst_mck) begin
         if (rst_mck) begin
             frame_sync  <= 3'd0;
@@ -284,9 +355,10 @@ module i2s_top #(
     end
 
     logic        fifo_rd_en;
-    assign fifo_rd_en = USE_FIFO ? (fifo_primed &&
-                                    ((clean_frame_done && !fifo_empty && !fifo_repeat)
-                                     || fifo_drop)) : 1'b0;
+    assign fifo_rd_en = USE_FIFO ? ((fifo_recenter && !fifo_empty) ||
+                                    (fifo_primed && !fifo_recenter &&
+                                     ((clean_frame_done && !fifo_empty && !fifo_repeat)
+                                      || fifo_drop))) : 1'b0;
 
     logic        fifo_output_valid = 1'b0;
 
@@ -294,7 +366,7 @@ module i2s_top #(
         if (rst_mck) begin
             fifo_output_valid <= 1'b0;
         end else if (clean_frame_done) begin
-            if (!fifo_primed)
+            if (!fifo_primed || fifo_recenter)
                 fifo_output_valid <= 1'b0;
             else if (fifo_repeat)
                 fifo_output_valid <= 1'b1;
@@ -305,7 +377,7 @@ module i2s_top #(
     
     async_fifo #(
         .DATA_WIDTH(48),
-        .ADDR_WIDTH(10) // 1024 depth
+        .ADDR_WIDTH(FIFO_ADDR_WIDTH)
     ) jitter_fifo (
         .wr_clk(bck_i),
         .wr_rst(rst_internal),
@@ -340,37 +412,62 @@ module i2s_top #(
         end
     end
 
-    // Drop: extra mid-frame reads (bit_cnt 32) discard one word at a time so
-    // the fill level actually decreases; the discarded word is skipped in the
-    // output sequence. Hysteresis: once almost_full triggers, dropping stays
-    // active until the read-domain fill estimate falls to half depth, so the
-    // FIFO recenters instead of hovering at the watermark. Drops are rate
-    // limited to one per 16 frames, spreading the loss out (enough for any
-    // realistic clock drift; faster sustained overrun is absorbed by
-    // write-side drops at full, without muting the output). Mid-frame timing
-    // keeps the extra read clear of the FIR frame arrival (bit_cnt 0) and
-    // the frame_done read (bit_cnt 63).
-    localparam logic [10:0] FIFO_DROP_TARGET = 11'd512;
+    // Single-slip drop/repeat (centered mode): one extra mid-frame read
+    // (drop, bit_cnt 32) or one repeated frame when fill crosses the
+    // 3/4 / 1/4 watermark, then a 4-frame cooldown before re-arming.
+    // Slip rate therefore tracks drift rate (max 1 slip / 4 frames =
+    // 250k ppm, far above any real clock offset) with no burst
+    // recentering in normal operation; an overshoot past the watermark
+    // (burst input) still walks back one slip per cooldown instead of
+    // sticking disarmed. Bulk drain under mute is only for gross
+    // transients, clock loss and digital silence, above.
+    // Legacy mode (FIFO_PREFILL=0): rate-limited drop at almost_full
+    // with hysteresis to half depth, repeat at almost_empty, as before.
     logic       fifo_drop_active = 1'b0;
     logic [3:0] fifo_drop_div    = 4'd0;
+    logic [2:0] drop_cool    = 3'd0;
+    logic [2:0] repeat_cool  = 3'd0;
+    wire        drop_armed   = (drop_cool == 3'd0);
+    wire        repeat_armed = (repeat_cool == 3'd0);
 
     always_ff @(posedge mck_buf or posedge rst_mck) begin
         if (rst_mck) begin
             fifo_drop_active <= 1'b0;
             fifo_drop_div    <= 4'd0;
-        end else if (clean_frame_done) begin
-            fifo_drop_div <= fifo_drop_div + 4'd1;
-            if (fifo_af_s2)
-                fifo_drop_active <= 1'b1;
-            else if (fifo_rd_fill <= FIFO_DROP_TARGET)
-                fifo_drop_active <= 1'b0;
+            drop_cool        <= 3'd0;
+            repeat_cool      <= 3'd0;
+        end else begin
+            if (fifo_drop && FIFO_CENTERED)
+                drop_cool <= 3'd4;
+            else if (clean_frame_done && drop_cool != 3'd0)
+                drop_cool <= drop_cool - 3'd1;
+            if (fifo_repeat && FIFO_CENTERED)
+                repeat_cool <= 3'd1; // repeat loses no data; 0.5x input needs 1/2
+            else if (clean_frame_done && repeat_cool != 3'd0)
+                repeat_cool <= repeat_cool - 3'd1;
+            if (clean_frame_done) begin
+                fifo_drop_div <= fifo_drop_div + 4'd1;
+                if (fifo_af_s2)
+                    fifo_drop_active <= 1'b1;
+                else if (fifo_rd_fill <= FIFO_CENTER[FIFO_ADDR_WIDTH:0])
+                    fifo_drop_active <= 1'b0;
+            end
         end
     end
 
-    assign fifo_drop   = USE_FIFO && fifo_drop_active && !fifo_empty
-                         && (fifo_drop_div == 4'd0)
-                         && clean_bck_pos_ce && (clean_bit_cnt == 6'd32);
-    assign fifo_repeat = USE_FIFO && !fifo_af_s2 && fifo_ae_s2 && clean_frame_done;
+    assign fifo_drop   = USE_FIFO && fifo_primed && !fifo_recenter &&
+                         !fifo_empty && clean_bck_pos_ce &&
+                         (clean_bit_cnt == 6'd32) &&
+                         (FIFO_CENTERED ?
+                            (drop_armed &&
+                             fifo_rd_fill >= FIFO_HI_WM[FIFO_ADDR_WIDTH:0]) :
+                            (fifo_drop_active && fifo_drop_div == 4'd0));
+    assign fifo_repeat = USE_FIFO && fifo_primed && !fifo_recenter &&
+                         clean_frame_done &&
+                         (FIFO_CENTERED ?
+                            (repeat_armed &&
+                             fifo_rd_fill <= FIFO_LO_WM[FIFO_ADDR_WIDTH:0]) :
+                            (!fifo_af_s2 && fifo_ae_s2));
 
     logic        active_rst;
     logic        stage_clk;
@@ -525,21 +622,10 @@ module i2s_top #(
         .right_data_o(cond_right)
     );
 
-    // Registered conditioned frame for the NOS path (sampled at frame
-    // end, after the conditioning state has advanced). The FIR samples
-    // the combinational value at its frame_trigger edge instead.
-    logic [23:0] cond_left_r = '0, cond_right_r = '0;
-    always_ff @(posedge stage_clk or posedge active_rst) begin
-        if (active_rst) begin
-            cond_left_r  <= '0;
-            cond_right_r <= '0;
-        end else if (cond_update) begin
-            cond_left_r  <= cond_left;
-            cond_right_r <= cond_right;
-        end
-    end
-    wire [23:0] cond_nos_left  = USE_FIFO ? cond_left_r  : cond_left;
-    wire [23:0] cond_nos_right = USE_FIFO ? cond_right_r : cond_right;
+    // slip_xfade output is registered at cond_update, so both FIR and
+    // NOS paths consume the same one-frame-delayed conditioned stream.
+    wire [23:0] cond_nos_left  = cond_left;
+    wire [23:0] cond_nos_right = cond_right;
 
     // 5. 2x Oversampling FIR Module (Stage 0.5 - 127-Tap Half-Band)
     // MCK-rate MAC burst after frame arrival, quiet for the rest of frame
@@ -641,7 +727,7 @@ module i2s_top #(
 
     // Mute (digital zero into DSP) until FIFO prefill completes or when
     // the input clock/source is lost.
-    wire mute_now = (USE_FIFO && !fifo_primed) || mute_active;
+    wire mute_now = (USE_FIFO && (!fifo_primed || fifo_recenter)) || mute_active;
     assign dsp_in_left  = mute_now ? 24'd0 :
                           USE_OS4 ? os4_mux_left :
                           USE_OS ? os_left_data  : cond_nos_left;
@@ -732,6 +818,8 @@ module i2s_top #(
     assign dbg_fifo_fill_o   = fifo_rd_fill;
     assign dbg_fifo_valid_o  = fifo_output_valid;
     assign dbg_mute_o        = mute_active;
+    assign dbg_slip_o        = USE_FIFO && clean_frame_done &&
+                               (fifo_repeat || drop_pending);
     assign dbg_rx_frame_done_o = rx_frame_done;
     assign dbg_mck_buf_o = mck_buf;
 

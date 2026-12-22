@@ -24,9 +24,13 @@ MUTATIONS = [
      "rtl/pcm56_transmitter.sv", "(bit_cnt_i <  6'd1  + WIDTH[5:0])",
      "(bit_cnt_i <  6'd1  + WIDTH[5:0] - 6'd1)",
      ["make", "sim_bittrue"]),
-    ("FIFO drop target wrong",
-     "rtl/i2s_top.sv", "FIFO_DROP_TARGET = 11'd512",
-     "FIFO_DROP_TARGET = 11'd100",
+    ("FIFO high watermark wrong",
+     "rtl/i2s_top.sv", "FIFO_HI_WM = FIFO_DEPTH * 3 / 4",
+     "FIFO_HI_WM = FIFO_DEPTH * 7 / 8",
+     ["make", "sim_drift"]),
+    ("FIFO prefill not centered",
+     "rtl/i2s_top.sv", "FIFO_PREFILL_EFF = (FIFO_PREFILL < 0) ? FIFO_CENTER",
+     "FIFO_PREFILL_EFF = (FIFO_PREFILL < 0) ? FIFO_CENTER / 4",
      ["make", "sim_drift"]),
 ]
 
