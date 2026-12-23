@@ -15,8 +15,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "sim"))
 sys.path.insert(0, str(ROOT / "sim" / "bittrue"))
-from analyze_fir_response import halfband_ls, halfband_ls_is          # noqa: E402
-from gen_fir_vectors import parse_coeffs              # noqa: E402
+from analyze_fir_response import halfband_ls, precomp_ls             # noqa: E402
+from gen_fir_vectors import parse_coeffs, parse_precomp              # noqa: E402
 from model import LFSRS                               # noqa: E402
 
 
@@ -25,15 +25,19 @@ def main():
     p0, p1 = parse_coeffs()
     design = np.round(halfband_ls(127) * 2**23).astype(int)
     exp_p0, exp_p1 = design[0::2].tolist(), design[1::2].tolist()
-    p0_is, _ = parse_coeffs(inverse_sinc=True)
-    exp_is = np.round(halfband_ls_is(127) * 2**23).astype(int)[0::2].tolist()
-    if p0 == exp_p0 and p1 == exp_p1 and p0_is == exp_is:
-        print("[DRIFT] PASS: RTL FIR coefficients match design_fir_coeffs.py (127-tap half-band + inverse-sinc)")
+    pre_os2 = parse_precomp(os4=False)
+    pre_os4 = parse_precomp(os4=True)
+    exp_pre_os2 = np.round(precomp_ls(15, 2) * 2**23).astype(int).tolist()
+    exp_pre_os4 = np.round(precomp_ls(15, 4) * 2**23).astype(int).tolist()
+    if (p0 == exp_p0 and p1 == exp_p1 and pre_os2 == exp_pre_os2
+            and pre_os4 == exp_pre_os4):
+        print("[DRIFT] PASS: RTL FIR coefficients match design (127-tap half-band + 15-tap precomp OS2/OS4)")
     else:
         ok = False
         print("[DRIFT] FAIL: RTL FIR coefficients differ from design output")
         for name, got, exp in (("p0", p0, exp_p0), ("p1", p1, exp_p1),
-                               ("p0_is", p0_is, exp_is)):
+                               ("pre_os2", pre_os2, exp_pre_os2),
+                               ("pre_os4", pre_os4, exp_pre_os4)):
             for i, (g, e) in enumerate(zip(got, exp)):
                 if g != e:
                     print(f"    coeff_{name}[{i}]: rtl={g} design={e}")

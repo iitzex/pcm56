@@ -35,7 +35,8 @@ See `sim/hil/README.md` for the protocol and host CLI.
 OS4 is wired into `i2s_top`/transmitter behind `OS_FACTOR=4`
 (`make os4`); default remains OS2. Stage-2 phase order is corrected in
 the top (module emits phase1 first; held one slot and re-muxed),
-dsp_update at bit_cnt 1/17/33/49, INVERSE_SINC forced off, and
+dsp_update at bit_cnt 1/17/33/49, INVERSE_SINC uses the OS4
+pre-compensator coefficient set, and
 unsupported combos (OS4 without FIFO, 128Fs, OS_FACTOR not in {1,2,4})
 fail elaboration. Verified by `sim/os4_top_tb.sv` (protocol + cascade
 golden, 256/512Fs and LJ) and synth/P&R. Latest resources
@@ -66,7 +67,8 @@ MCK cycles. Group delay +62 µs (total ~776 µs).
 Expected benefit (model): 1st-order NS in-band noise −8.7 dB, but against
 the PCM56 −96 dB floor the total THD+N gain is ~1.4–1.9 dB; first ZOH
 image moves 68.2k→156.4k and drops ~7 dB before the analog LPF; ZOH
-droop at 20k improves −0.75→−0.18 dB (disable INVERSE_SINC for OS4).
+droop at 20k improves −0.75→−0.18 dB (INVERSE_SINC pre-compensator
+residual −0.012 dB OS2 / −0.003 dB OS4 at 44.1k in).
 Glitch rate does not double THD: major carry still occurs twice per
 cycle, modelled glitch area rate +6–22%, THD change within seed noise.
 Risks needing board A/B: LE low at datasheet minimum, LE/SDO

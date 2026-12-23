@@ -36,25 +36,43 @@ module dc_block (
     wire signed [31:0] x_l = $signed({left_data_i, 8'b0});
     wire signed [31:0] x_r = $signed({right_data_i, 8'b0});
 
+    // 33-bit differences: x and dc_est can sit at opposite full-scale
+    // extremes (e.g. estimator converged to +FS DC, input steps to -FS),
+    // where x-dc_est exceeds signed 32 bits. The former 32-bit subtraction
+    // wrapped to the opposite sign instead of saturating; widening makes
+    // sat24 below see the true value and clip correctly. Estimator update
+    // saturates back into 32 bits for the same reason (small shift_i).
+    wire signed [32:0] diff_l = {x_l[31], x_l} - {dc_l[31], dc_l};
+    wire signed [32:0] diff_r = {x_r[31], x_r} - {dc_r[31], dc_r};
+
+    function automatic logic signed [31:0] sat32(input logic signed [32:0] v);
+        if (v > 33'sd2147483647)
+            sat32 = 32'sh7FFF_FFFF;
+        else if (v < -33'sd2147483648)
+            sat32 = -32'sd2147483648;
+        else
+            sat32 = v[31:0];
+    endfunction
+
     always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
             dc_l <= '0;
             dc_r <= '0;
         end else if (update_i) begin
-            dc_l <= dc_l + ((x_l - dc_l) >>> shift_i);
-            dc_r <= dc_r + ((x_r - dc_r) >>> shift_i);
+            dc_l <= sat32($signed({dc_l[31], dc_l}) + (diff_l >>> shift_i));
+            dc_r <= sat32($signed({dc_r[31], dc_r}) + (diff_r >>> shift_i));
         end
     end
 
-    wire signed [31:0] y_l = x_l - dc_l;
-    wire signed [31:0] y_r = x_r - dc_r;
+    wire signed [32:0] y_l = diff_l;
+    wire signed [32:0] y_r = diff_r;
 
     // Saturate back to 24 bits (DC removal can push a full-scale peak
     // 1 DC-offset beyond range; clipping here is preferable to wraparound).
-    function automatic logic [23:0] sat24(input logic signed [31:0] v);
-        if (v > 32'sd2147483392)       // (2^23-1) << 8
+    function automatic logic [23:0] sat24(input logic signed [32:0] v);
+        if (v > 33'sd2147483392)       // (2^23-1) << 8
             sat24 = 24'h7FFFFF;
-        else if (v < -32'sd2147483648) // -(2^23) << 8
+        else if (v < -33'sd2147483648) // -(2^23) << 8
             sat24 = 24'h800000;
         else
             sat24 = v[31:8];

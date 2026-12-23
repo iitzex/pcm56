@@ -43,6 +43,11 @@ module stage_dump_tb;
 `else
     localparam int INVERSE_SINC = 0;
 `endif
+`ifdef BT_IS_NO_HR
+    localparam int INVERSE_SINC_HEADROOM = 0;
+`else
+    localparam int INVERSE_SINC_HEADROOM = 1; // matches i2s_top default
+`endif
 `ifdef BT_PREFILL
     localparam int FIFO_PREFILL = 64;    // = half of 128-deep FIFO below
     localparam int FIFO_ADDR_WIDTH = 7;
@@ -73,6 +78,7 @@ module stage_dump_tb;
 `endif
     i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(ENABLE_OS),
               .MCK_PER_BCK(MCK_PER_BCK), .INVERSE_SINC(INVERSE_SINC),
+              .INVERSE_SINC_HEADROOM(INVERSE_SINC_HEADROOM),
               .FIFO_PREFILL(FIFO_PREFILL), .FIFO_ADDR_WIDTH(FIFO_ADDR_WIDTH),
               .RX_WIDTH(RX_WIDTH),
               .SLOT_BITS(SLOT_BITS), .SLIP_XFADE_LOG2(XFADE_LOG2)) dut (

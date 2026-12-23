@@ -23,23 +23,34 @@ MAX24 = (1 << 23) - 1
 MIN24 = -(1 << 23)
 
 
-def parse_coeffs(inverse_sinc=False):
+def _parse_table(name, idx_bits):
     text = RTL.read_text()
-    coeffs = {}
-    names = ("coeff_p0_is", "coeff_p1") if inverse_sinc else ("coeff_p0", "coeff_p1")
-    for name in names:
-        body = re.search(rf"function automatic logic signed \[24:0\] {name};(.*?)endfunction",
-                         text, re.S).group(1)
-        vals = {}
-        for idx, expr in re.findall(r"6'd(\d+):\s*\w+ = ([^;]+);", body):
-            expr = expr.strip()
-            m = re.fullmatch(r"25'sd0 - 25'sd(\d+)", expr)
-            if m:
-                vals[int(idx)] = -int(m.group(1))
-            else:
-                vals[int(idx)] = int(re.fullmatch(r"25'sd(\d+)", expr).group(1))
-        coeffs[name] = [vals[i] for i in sorted(vals)]
-    return coeffs[names[0]], coeffs["coeff_p1"]
+    body = re.search(rf"function automatic logic signed \[24:0\] {name};(.*?)endfunction",
+                     text, re.S).group(1)
+    vals = {}
+    for idx, expr in re.findall(rf"{idx_bits}'d(\d+):\s*\w+ = ([^;]+);", body):
+        expr = expr.strip()
+        m = re.fullmatch(r"25'sd0 - 25'sd(\d+)", expr)
+        if m:
+            vals[int(idx)] = -int(m.group(1))
+        else:
+            vals[int(idx)] = int(re.fullmatch(r"25'sd(\d+)", expr).group(1))
+    return [vals[i] for i in sorted(vals)]
+
+
+def parse_coeffs():
+    """127-tap half-band phase-0/phase-1 Q1.23 coefficients from RTL."""
+    return _parse_table("coeff_p0", 6), _parse_table("coeff_p1", 6)
+
+
+def parse_precomp(os4=False):
+    """15-tap inverse-sinc pre-compensator Q1.23 coefficients from RTL.
+
+    os4=False: OS2 latch-rate set (coeff_pre_os2); True: OS4 set.
+    """
+    coeffs = _parse_table("coeff_pre_os4" if os4 else "coeff_pre_os2", 4)
+    assert len(coeffs) == 15, coeffs
+    return coeffs
 
 
 def sat_trunc(accum):

@@ -10,9 +10,14 @@ ROOT = Path(__file__).resolve().parents[2]
 EXT = ROOT / "build/extended"
 T = Path(os.environ.get("FPGA_APT", Path.home() / "workspace/tools/fpga-apt/usr"))
 sys.path.insert(0, str(ROOT / "sim"))
-from gen_fir_vectors import parse_coeffs, MAX24, MIN24  # noqa
+from gen_fir_vectors import parse_coeffs, parse_precomp, MAX24, MIN24  # noqa
 
-def expected(x, p0):
+def expected(x, p0, pre=None):
+    if pre is not None:
+        # 15-tap inverse-sinc pre-compensator ahead of the half-band.
+        zacc = np.convolve(x.astype(np.int64),
+                           np.array(pre, dtype=np.int64))[:len(x)]
+        x = np.clip(zacc >> 23, MIN24, MAX24)
     c = np.array(p0, dtype=np.int64)
     acc = np.convolve(x.astype(np.int64), c)[:len(x)]
     p0out = np.clip(acc >> 23, MIN24, MAX24)
@@ -54,7 +59,7 @@ def gen_stimulus(n=250000, seed=20261216):
     x[7*seg:8*seg] = 0                                                # silence+impulse
     idx = rng.integers(7*seg, 8*seg, size=200)
     x[idx] = rng.integers(MIN24, MAX24+1, size=(200, 2))
-    p0, _ = parse_coeffs(False)                                        # sat-directed
+    p0, _ = parse_coeffs()                                             # sat-directed
     s = 8*seg
     while s + 64 <= 9*seg:
         pat = np.array([MAX24 if c >= 0 else MIN24 for c in reversed(p0)])
@@ -95,10 +100,11 @@ def run_rtl(x, name, inverse_sinc=False):
     return np.loadtxt(out, dtype=np.int64).reshape(-1, 4)
 
 def check(x, rtl_out, inverse_sinc=False, label=""):
-    p0, _ = parse_coeffs(inverse_sinc)
+    p0, _ = parse_coeffs()
+    pre = parse_precomp(os4=False) if inverse_sinc else None
     res = {}; total_mism = 0; total_sat = 0
     for ch in range(2):
-        e0, e1, sat = expected(x[:, ch], p0)
+        e0, e1, sat = expected(x[:, ch], p0, pre)
         total_sat += sat
         m0 = int(np.sum(rtl_out[:, ch] != e0))
         m1 = int(np.sum(rtl_out[:, 2+ch] != e1))
@@ -113,7 +119,7 @@ def check(x, rtl_out, inverse_sinc=False, label=""):
 
 def tone_image_model(n_tones=200, seed=777):
     rng = np.random.default_rng(seed)
-    p0, _ = parse_coeffs(False)
+    p0, _ = parse_coeffs()
     N = 8192; worst = []
     for i in range(n_tones):
         k = int(rng.integers(10, 1850)) * 2      # even: coherent in segment

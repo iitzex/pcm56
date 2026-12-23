@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyze_fir_response import halfband_ls, halfband_ls_is, report  # noqa: E402
+from analyze_fir_response import halfband_ls, precomp_ls, report  # noqa: E402
 
 
 def sv_case(name, coeffs):
@@ -40,10 +40,11 @@ def main():
     print()
     print(sv_case("coeff_p1", q[1::2].tolist()))
     print()
-    q_is = np.round(halfband_ls_is(127) * 2**23).astype(int)
-    report(q_is / 2**23, "127-tap inverse-sinc, Q1.23 quantized")
-    print()
-    print(sv_case("coeff_p0_is", q_is[0::2].tolist()))
+    # Inverse-sinc compensation: 15-tap input-rate pre-compensator, one set
+    # per latch ratio (see precomp_ls docstring / check_inverse_sinc.py).
+    for latch in (2, 4):
+        q_pre = np.round(precomp_ls(15, latch) * 2**23).astype(int)
+        print(f"precomp OS{latch} (15-tap, Q1.23): {q_pre.tolist()}")
 
 
 if __name__ == "__main__":

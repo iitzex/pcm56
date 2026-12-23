@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from gen_fir_vectors import parse_coeffs, sat_trunc  # noqa: E402
+from gen_fir_vectors import parse_coeffs, parse_precomp, sat_trunc  # noqa: E402
 
 MAX24 = (1 << 23) - 1
 MIN24 = -(1 << 23)
@@ -54,15 +54,34 @@ class FirModel:
 
     Coefficients are parsed from the RTL (source of truth for values); the
     arithmetic (MAC sum, arithmetic shift, saturation) is modeled here.
+    inverse_sinc=True inserts the 15-tap input-rate pre-compensator
+    ahead of the half-band stage (os4 selects its coefficient set):
+    z[m] = sat_trunc(sum_k c[k]*x[m-k]) with zero pre-history, then z
+    feeds the half-band history. The RTL computes z[m] via a partial
+    sum precomputed in the quiet window plus the c[0]*x[m] term at the
+    frame trigger; integer addition is order-independent and rounding
+    happens once in sat_trunc, so the direct form here is bit-identical.
     """
 
-    def __init__(self, inverse_sinc=False):
-        self.p0, self.p1 = parse_coeffs(inverse_sinc)
+    def __init__(self, inverse_sinc=False, os4=False, headroom=True):
+        self.p0, self.p1 = parse_coeffs()
+        self.pre = parse_precomp(os4) if inverse_sinc else None
+        self.headroom = headroom
         depth = max(len(self.p0), len(self.p1))
         self.hist_l = [0] * depth
         self.hist_r = [0] * depth
+        self.raw_l = [0] * 15
+        self.raw_r = [0] * 15
 
     def push(self, left, right):
+        if self.pre is not None:
+            self.raw_l = [left] + self.raw_l[:-1]
+            self.raw_r = [right] + self.raw_r[:-1]
+            left = sat_trunc(sum(c * x for c, x in zip(self.pre, self.raw_l)))
+            right = sat_trunc(sum(c * x for c, x in zip(self.pre, self.raw_r)))
+            if self.headroom:  # RTL scale_headroom: floor(z*30057/32768)
+                left = (left * 30057) >> 15
+                right = (right * 30057) >> 15
         self.hist_l = [left] + self.hist_l[:-1]
         self.hist_r = [right] + self.hist_r[:-1]
         return (
@@ -112,8 +131,10 @@ class Os4CascadeModel:
     (MAC sum >> 23, saturation, zero pre-history).
     """
 
-    def __init__(self):
-        self.fir1 = FirModel()
+    def __init__(self, inverse_sinc=False, headroom=True):
+        # Stage-1 pre-compensator uses the OS4 latch-rate coefficient set.
+        self.fir1 = FirModel(inverse_sinc=inverse_sinc, os4=True,
+                             headroom=headroom)
         self.fir2 = Fir2Model()
 
     def push(self, left, right):

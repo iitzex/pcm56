@@ -11,8 +11,9 @@
 //     40 ns before the next rising edge (the next MSB clock)
 //   - dsp_update only at bit_cnt 1/17/33/49, four per frame
 //   - le2==le3 and bck2==bck3 at all times after reset
-// INVERSE_SINC=1 is set on the main DUT on purpose: OS4 must force it
-// off, and the checker golden uses the flat coefficient set.
+// INVERSE_SINC=1 is set on the main DUT on purpose: OS4 uses the
+// OS4-latch-rate pre-compensator set, and the checker golden applies
+// the same 15-tap pre-compensation ahead of the cascade.
 // Variants: -DOS4_TB_512 (MCK_PER_BCK=8, MCK doubled), -DOS4_TB_LJ
 // (Left-Justified input). Decoded output file is the same, so
 // sim/check_os4_output.py validates every variant.

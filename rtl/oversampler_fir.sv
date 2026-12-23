@@ -16,7 +16,12 @@
 // - Coeff scaling: Fixed-point signed coefficients scaled by 2^23 (Q1.23 format).
 // - No inverse-sinc compensation by default: the digital passband is flat, so
 //   the DAC zero-order-hold droop remains (about -0.74 dB at 20 kHz, 44.1k in).
-//   INVERSE_SINC=1 selects a droop-compensating coefficient set instead.
+//   INVERSE_SINC=1 enables a 15-tap input-rate pre-compensator (below)
+//   ahead of the half-band stage; the half-band coefficients themselves
+//   are unchanged, so the -89 dB stopband is preserved. (The former
+//   in-stage coeff_p0_is set only recovered half the droop and degraded
+//   the stopband to -27 dB: the half-band constraint H(w)+H(pi-w)=2 ties
+//   passband boost to mirror-frequency stopband loss. It is removed.)
 // - Measured response (Q1.23): passband -0.0003..+0.0002 dB to 20 kHz,
 //   -6.02 dB at Fs_in/2, stopband max -89.3 dB from 24.1 kHz (44.1 kHz in).
 //
@@ -30,7 +35,14 @@
 // ==============================================================================
 module oversampler_fir #(
     parameter int WIDTH = 24,
-    parameter int INVERSE_SINC = 0  // 1: ZOH droop compensation coeff set
+    parameter int INVERSE_SINC = 0, // 1: 15-tap input-rate ZOH pre-comp
+    parameter int PRECOMP_OS4  = 0, // pre-comp coeff set: 0=OS2 latch, 1=OS4
+    parameter int PRECOMP_HEADROOM = 1 // 1 (default): scale pre-comp
+                                       // output by 30057/32768
+                                       // (-0.75 dB) so the HF boost
+                                       // can never clip; 0: unity
+                                       // gain, HF peaks near FS
+                                       // saturate
 ) (
     input  logic             clk_i,
     input  logic             rst_i,
@@ -49,6 +61,7 @@ module oversampler_fir #(
     localparam logic [1:0] PHASE_IDLE = 2'd0;
     localparam logic [1:0] PHASE0 = 2'd1;
     localparam logic [1:0] PHASE1 = 2'd2;
+    localparam logic [1:0] PHASE_PRECOMP = 2'd3;
 
     // --------------------------------------------------------------------------
     // Coefficient ROM (Case-based, subtraction used for negative values for Yosys)
@@ -205,80 +218,79 @@ module oversampler_fir #(
     endfunction
     /* verilator coverage_on */
 
-    // Phase 0 inverse-sinc variant (INVERSE_SINC=1): passband boosted
-    // toward x/sin(x) ZOH compensation at the cost of stopband.
-    // Phase 1 unchanged.
-    function automatic logic signed [24:0] coeff_p0_is;
-        input logic [5:0] idx;
+    // --------------------------------------------------------------------------
+    // Inverse-sinc pre-compensator coefficients (INVERSE_SINC=1): 15-tap
+    // symmetric FIR at the input rate, Q1.23, designed by
+    // sim/analyze_fir_response.py precomp_ls() (weighted LS, target
+    // x/sin(x) to 20 kHz, cosine taper to unity at Fs_in/2; verified by
+    // sim/check_inverse_sinc.py and sim/check_coeff_drift.py).
+    // Two sets because the ZOH droop depends on the DAC latch rate:
+    // OS2 (latch 2*Fs_in) boost +0.75 dB at 20 kHz, OS4 +0.18 dB;
+    // sharing one set would leave ~0.56 dB error. Coefficients are
+    // normalized to Fs_in, so one set covers 44.1/48 kHz; do NOT enable
+    // for 88.2/96 kHz input (OS2 set would over-boost ~+0.56 dB there) --
+    // there is no Fs detection, this is a build-time choice (i2s_top).
+    // Residual after compensation (44.1k in): OS2 -0.012 dB, OS4
+    // -0.003 dB at 20 kHz; stopband unchanged (-89 dB, half-band intact).
+    // Group delay +7 input samples. Sum|h| = 1.096 (OS2) / 1.023 (OS4):
+    // near-full-scale HF peaks saturate in sat_trunc (clip, never wrap);
+    // a 20 kHz sine clips above about -0.75 dBFS (OS2) / -0.18 dBFS
+    // (OS4), 10 kHz above about -0.18/-0.05 dBFS. Default
+    // PRECOMP_HEADROOM=1 scales z by -0.75 dB so those peaks never
+    // clip, at a full-band -0.75 dB level cost; PRECOMP_HEADROOM=0
+    // keeps unity DC gain for program material below the thresholds.
+    // --------------------------------------------------------------------------
+    function automatic logic signed [24:0] coeff_pre_os2;
+        input logic [3:0] idx;
         case (idx)
-            6'd0: coeff_p0_is = 25'sd0 - 25'sd99;
-            6'd1: coeff_p0_is = 25'sd246;
-            6'd2: coeff_p0_is = 25'sd0 - 25'sd495;
-            6'd3: coeff_p0_is = 25'sd889;
-            6'd4: coeff_p0_is = 25'sd0 - 25'sd1482;
-            6'd5: coeff_p0_is = 25'sd2337;
-            6'd6: coeff_p0_is = 25'sd0 - 25'sd3533;
-            6'd7: coeff_p0_is = 25'sd5160;
-            6'd8: coeff_p0_is = 25'sd0 - 25'sd7325;
-            6'd9: coeff_p0_is = 25'sd10150;
-            6'd10: coeff_p0_is = 25'sd0 - 25'sd13772;
-            6'd11: coeff_p0_is = 25'sd18350;
-            6'd12: coeff_p0_is = 25'sd0 - 25'sd24058;
-            6'd13: coeff_p0_is = 25'sd31097;
-            6'd14: coeff_p0_is = 25'sd0 - 25'sd39689;
-            6'd15: coeff_p0_is = 25'sd50091;
-            6'd16: coeff_p0_is = 25'sd0 - 25'sd62597;
-            6'd17: coeff_p0_is = 25'sd77553;
-            6'd18: coeff_p0_is = 25'sd0 - 25'sd95377;
-            6'd19: coeff_p0_is = 25'sd116590;
-            6'd20: coeff_p0_is = 25'sd0 - 25'sd141856;
-            6'd21: coeff_p0_is = 25'sd172069;
-            6'd22: coeff_p0_is = 25'sd0 - 25'sd208468;
-            6'd23: coeff_p0_is = 25'sd252855;
-            6'd24: coeff_p0_is = 25'sd0 - 25'sd307981;
-            6'd25: coeff_p0_is = 25'sd378290;
-            6'd26: coeff_p0_is = 25'sd0 - 25'sd471465;
-            6'd27: coeff_p0_is = 25'sd602038;
-            6'd28: coeff_p0_is = 25'sd0 - 25'sd801108;
-            6'd29: coeff_p0_is = 25'sd1149022;
-            6'd30: coeff_p0_is = 25'sd0 - 25'sd1934248;
-            6'd31: coeff_p0_is = 25'sd5441100;
-            6'd32: coeff_p0_is = 25'sd5441100;
-            6'd33: coeff_p0_is = 25'sd0 - 25'sd1934248;
-            6'd34: coeff_p0_is = 25'sd1149022;
-            6'd35: coeff_p0_is = 25'sd0 - 25'sd801108;
-            6'd36: coeff_p0_is = 25'sd602038;
-            6'd37: coeff_p0_is = 25'sd0 - 25'sd471465;
-            6'd38: coeff_p0_is = 25'sd378290;
-            6'd39: coeff_p0_is = 25'sd0 - 25'sd307981;
-            6'd40: coeff_p0_is = 25'sd252855;
-            6'd41: coeff_p0_is = 25'sd0 - 25'sd208468;
-            6'd42: coeff_p0_is = 25'sd172069;
-            6'd43: coeff_p0_is = 25'sd0 - 25'sd141856;
-            6'd44: coeff_p0_is = 25'sd116590;
-            6'd45: coeff_p0_is = 25'sd0 - 25'sd95377;
-            6'd46: coeff_p0_is = 25'sd77553;
-            6'd47: coeff_p0_is = 25'sd0 - 25'sd62597;
-            6'd48: coeff_p0_is = 25'sd50091;
-            6'd49: coeff_p0_is = 25'sd0 - 25'sd39689;
-            6'd50: coeff_p0_is = 25'sd31097;
-            6'd51: coeff_p0_is = 25'sd0 - 25'sd24058;
-            6'd52: coeff_p0_is = 25'sd18350;
-            6'd53: coeff_p0_is = 25'sd0 - 25'sd13772;
-            6'd54: coeff_p0_is = 25'sd10150;
-            6'd55: coeff_p0_is = 25'sd0 - 25'sd7325;
-            6'd56: coeff_p0_is = 25'sd5160;
-            6'd57: coeff_p0_is = 25'sd0 - 25'sd3533;
-            6'd58: coeff_p0_is = 25'sd2337;
-            6'd59: coeff_p0_is = 25'sd0 - 25'sd1482;
-            6'd60: coeff_p0_is = 25'sd889;
-            6'd61: coeff_p0_is = 25'sd0 - 25'sd495;
-            6'd62: coeff_p0_is = 25'sd246;
-            6'd63: coeff_p0_is = 25'sd0 - 25'sd99;
+            4'd0: coeff_pre_os2 = 25'sd0 - 25'sd461;
+            4'd1: coeff_pre_os2 = 25'sd1554;
+            4'd2: coeff_pre_os2 = 25'sd0 - 25'sd3651;
+            4'd3: coeff_pre_os2 = 25'sd7845;
+            4'd4: coeff_pre_os2 = 25'sd0 - 25'sd17261;
+            4'd5: coeff_pre_os2 = 25'sd44208;
+            4'd6: coeff_pre_os2 = 25'sd0 - 25'sd179852;
+            4'd7: coeff_pre_os2 = 25'sd8683756;
+            4'd8: coeff_pre_os2 = 25'sd0 - 25'sd179852;
+            4'd9: coeff_pre_os2 = 25'sd44208;
+            4'd10: coeff_pre_os2 = 25'sd0 - 25'sd17261;
+            4'd11: coeff_pre_os2 = 25'sd7845;
+            4'd12: coeff_pre_os2 = 25'sd0 - 25'sd3651;
+            4'd13: coeff_pre_os2 = 25'sd1554;
+            4'd14: coeff_pre_os2 = 25'sd0 - 25'sd461;
             /* verilator coverage_off */
-            default: coeff_p0_is = 25'sd0;
+            default: coeff_pre_os2 = 25'sd0;
             /* verilator coverage_on */
         endcase
+    endfunction
+
+    function automatic logic signed [24:0] coeff_pre_os4;
+        input logic [3:0] idx;
+        case (idx)
+            4'd0: coeff_pre_os4 = 25'sd0 - 25'sd95;
+            4'd1: coeff_pre_os4 = 25'sd339;
+            4'd2: coeff_pre_os4 = 25'sd0 - 25'sd809;
+            4'd3: coeff_pre_os4 = 25'sd1754;
+            4'd4: coeff_pre_os4 = 25'sd0 - 25'sd3888;
+            4'd5: coeff_pre_os4 = 25'sd10085;
+            4'd6: coeff_pre_os4 = 25'sd0 - 25'sd43112;
+            4'd7: coeff_pre_os4 = 25'sd8460049;
+            4'd8: coeff_pre_os4 = 25'sd0 - 25'sd43112;
+            4'd9: coeff_pre_os4 = 25'sd10085;
+            4'd10: coeff_pre_os4 = 25'sd0 - 25'sd3888;
+            4'd11: coeff_pre_os4 = 25'sd1754;
+            4'd12: coeff_pre_os4 = 25'sd0 - 25'sd809;
+            4'd13: coeff_pre_os4 = 25'sd339;
+            4'd14: coeff_pre_os4 = 25'sd0 - 25'sd95;
+            /* verilator coverage_off */
+            default: coeff_pre_os4 = 25'sd0;
+            /* verilator coverage_on */
+        endcase
+    endfunction
+
+    function automatic logic signed [24:0] coeff_pre;
+        input logic [3:0] idx;
+        coeff_pre = PRECOMP_OS4 ? coeff_pre_os4(idx) : coeff_pre_os2(idx);
     endfunction
 
     // --------------------------------------------------------------------------
@@ -331,8 +343,20 @@ module oversampler_fir #(
     wire  frame_trigger = clk_en_i && frame_done_i && !frame_done_d;
 
     // Write port in its own reset-free block so the memory infers DP16KD.
+    // INVERSE_SINC=1: the newest history entry is the pre-compensated
+    // sample, which is registered at the trigger edge (pre_new_* below),
+    // so the write lands one cycle later (PHASE0 mac_step 1, address
+    // wr_ptr after its increment; the concurrent BRAM read is history[2],
+    // a different address). INVERSE_SINC=0 writes the raw input at the
+    // trigger edge exactly as before.
     always_ff @(posedge clk_i) begin
-        if (frame_trigger && !rst_i) begin
+        if (INVERSE_SINC) begin
+            if (clk_en_i && !rst_i && phase == PHASE0 &&
+                mac_step == 7'd1) begin
+                hist_mem_l[wr_ptr] <= pre_new_l;
+                hist_mem_r[wr_ptr] <= pre_new_r;
+            end
+        end else if (frame_trigger && !rst_i) begin
             hist_mem_l[wr_ptr + 6'd1] <= left_data_i;
             hist_mem_r[wr_ptr + 6'd1] <= right_data_i;
         end
@@ -348,14 +372,87 @@ module oversampler_fir #(
     logic signed [55:0]  accum_l = 56'd0, accum_r = 56'd0;
     logic [WIDTH-1:0]    phase1_l = '0, phase1_r = '0;
 
+    // Pre-compensator state (INVERSE_SINC=1 only; optimized away when 0).
+    // Scheduling: z[m] = sum_k c[k]*x[m-k] needs the newest input x[m]
+    // only in the c[0] term, so the other 8 symmetric-pair terms are
+    // precomputed as partial_* during the quiet window after the phase-0
+    // burst (PHASE_PRECOMP, 8 MCK cycles reusing the MAC datapath), and
+    // at the next frame trigger z[m] = sat_trunc(partial + c[0]*x[m]).
+    // The coeff0*z[m] bypass term is folded into the PHASE0 mac_step-2
+    // accumulation instead of the trigger cycle, so the phase-0 burst
+    // length is unchanged (65 MCK) and 128Fs scheduling is unaffected:
+    // burst 65 + phase-1 capture 2 + precomp partial 8 = 75 MCK of the
+    // 128 MCK frame (256Fs: 75 of 256). Integer accumulation order does
+    // not affect the result (no rounding until sat_trunc), so this is
+    // bit-identical to a direct 15-tap convolution (model.py FirModel).
+    // raw_hist_*[0] is the previous input sample x[m-1] during frame m,
+    // [13] is x[m-14].
+    logic [WIDTH-1:0]    raw_hist_l [0:13];
+    logic [WIDTH-1:0]    raw_hist_r [0:13];
+    logic signed [55:0]  partial_l = 56'd0, partial_r = 56'd0;
+    logic [WIDTH-1:0]    pre_new_l = '0, pre_new_r = '0;
+
     wire [5:0] mac_step_lo = mac_step[5:0];
-    wire signed [24:0] coeff_cur = INVERSE_SINC ? coeff_p0_is(mac_step_lo)
-                                                : coeff_p0(mac_step_lo);
-    // coeff_0 is a tiny constant (-89 plain / -99 inverse-sinc, Q1.23).
+    // Generate-gated so INVERSE_SINC=0 synthesis is identical to the
+    // pre-precompensator design (no operand muxes retained).
+    wire signed [24:0] coeff_cur;
+    generate
+        if (INVERSE_SINC) begin : gen_coeff_mux
+            assign coeff_cur = (phase == PHASE_PRECOMP) ?
+                               coeff_pre(mac_step[3:0]) :
+                               coeff_p0(mac_step_lo);
+        end else begin : gen_coeff_flat
+            assign coeff_cur = coeff_p0(mac_step_lo);
+        end
+    endgenerate
+    // MAC data operand: BRAM history sample (phase 0), or the symmetric
+    // pre-compensator pair sum (PHASE_PRECOMP step s uses coeff_pre[s]:
+    // s=0: x[m-14]; s=1..6: x[m-s]+x[m-14+s]; s=7: x[m-7]; raw_hist
+    // indices are delays from x[m-1]).
+    function automatic logic signed [WIDTH:0] sext;
+        input logic [WIDTH-1:0] x;
+        sext = $signed({x[WIDTH-1], x});
+    endfunction
+    wire [2:0] mac_step_pre = mac_step[2:0];
+    wire signed [WIDTH:0] pair_l =
+        (mac_step_pre == 3'd0) ? sext(raw_hist_l[13]) :
+        (mac_step_pre == 3'd1) ? sext(raw_hist_l[0]) + sext(raw_hist_l[12]) :
+        (mac_step_pre == 3'd2) ? sext(raw_hist_l[1]) + sext(raw_hist_l[11]) :
+        (mac_step_pre == 3'd3) ? sext(raw_hist_l[2]) + sext(raw_hist_l[10]) :
+        (mac_step_pre == 3'd4) ? sext(raw_hist_l[3]) + sext(raw_hist_l[9]) :
+        (mac_step_pre == 3'd5) ? sext(raw_hist_l[4]) + sext(raw_hist_l[8]) :
+        (mac_step_pre == 3'd6) ? sext(raw_hist_l[5]) + sext(raw_hist_l[7]) :
+                                 sext(raw_hist_l[6]);
+    wire signed [WIDTH:0] pair_r =
+        (mac_step_pre == 3'd0) ? sext(raw_hist_r[13]) :
+        (mac_step_pre == 3'd1) ? sext(raw_hist_r[0]) + sext(raw_hist_r[12]) :
+        (mac_step_pre == 3'd2) ? sext(raw_hist_r[1]) + sext(raw_hist_r[11]) :
+        (mac_step_pre == 3'd3) ? sext(raw_hist_r[2]) + sext(raw_hist_r[10]) :
+        (mac_step_pre == 3'd4) ? sext(raw_hist_r[3]) + sext(raw_hist_r[9]) :
+        (mac_step_pre == 3'd5) ? sext(raw_hist_r[4]) + sext(raw_hist_r[8]) :
+        (mac_step_pre == 3'd6) ? sext(raw_hist_r[5]) + sext(raw_hist_r[7]) :
+                                 sext(raw_hist_r[6]);
+    wire signed [WIDTH:0] mac_data_l, mac_data_r;
+    generate
+        if (INVERSE_SINC) begin : gen_data_mux
+            assign mac_data_l = (phase == PHASE_PRECOMP) ? pair_l :
+                                sext(rd_data_l);
+            assign mac_data_r = (phase == PHASE_PRECOMP) ? pair_r :
+                                sext(rd_data_r);
+        end else begin : gen_data_flat
+            assign mac_data_l = sext(rd_data_l);
+            assign mac_data_r = sext(rd_data_r);
+        end
+    endgenerate
+    wire signed [55:0] mac_prod_l = 56'($signed(mac_data_l) *
+                                         $signed(coeff_cur));
+    wire signed [55:0] mac_prod_r = 56'($signed(mac_data_r) *
+                                         $signed(coeff_cur));
+    // coeff_0 is a tiny constant (-89, Q1.23).
     // A generic $mul here infers MULT18X18D even with a constant operand
     // (the Verilator-only (* nomult *) attribute does not reach Yosys), so
     // the newest-sample bypass product is an explicit shift-add:
-    //   89 = 64+16+8+1, 99 = 64+32+2+1.  32-bit intermediates cannot
+    //   89 = 64+16+8+1.  32-bit intermediates cannot
     // overflow (|89 * 2^23| < 2^30), and the 56-bit sign-extended
     // negation matches the RTL $mul semantics of the former expression.
     function automatic logic signed [55:0] mul_coeff0;
@@ -363,15 +460,61 @@ module oversampler_fir #(
         logic signed [31:0] x32, p;
         begin
             x32 = $signed({{(32-WIDTH){x[WIDTH-1]}}, x});
-            if (INVERSE_SINC)
-                p = (x32 <<< 6) + (x32 <<< 5) + (x32 <<< 1) + x32;   // 99
-            else
-                p = (x32 <<< 6) + (x32 <<< 4) + (x32 <<< 3) + x32;   // 89
+            p = (x32 <<< 6) + (x32 <<< 4) + (x32 <<< 3) + x32;   // 89
             mul_coeff0 = -$signed({{(56-32){p[31]}}, p});
         end
     endfunction
     wire signed [55:0] bypass_prod_l = mul_coeff0(left_data_i);
     wire signed [55:0] bypass_prod_r = mul_coeff0(right_data_i);
+    // coeff0 * newest pre-compensated sample, folded in at mac_step 2.
+    wire signed [55:0] pre_bypass_l = mul_coeff0($signed(pre_new_l));
+    wire signed [55:0] pre_bypass_r = mul_coeff0($signed(pre_new_r));
+
+    // Pre-compensator c[0] is also a tiny constant (-461 OS2 / -95 OS4,
+    // Q1.23): explicit shift-add, same MULT18X18D-avoidance as above.
+    //   461 = 256+128+64+8+4+1, 95 = 64+16+8+4+2+1.
+    function automatic logic signed [55:0] mul_pre0;
+        input logic signed [WIDTH-1:0] x;
+        // 40-bit intermediates: |461 * 2^23| < 2^32, but the x<<<8 term
+        // alone overflows 32 bits for near-full-scale x.
+        logic signed [39:0] x40, p;
+        begin
+            x40 = $signed({{(40-WIDTH){x[WIDTH-1]}}, x});
+            if (PRECOMP_OS4)
+                p = (x40 <<< 6) + (x40 <<< 4) + (x40 <<< 3) +
+                    (x40 <<< 2) + (x40 <<< 1) + x40;              // 95
+            else
+                p = (x40 <<< 8) + (x40 <<< 7) + (x40 <<< 6) +
+                    (x40 <<< 3) + (x40 <<< 2) + x40;              // 461
+            mul_pre0 = -$signed({{(56-40){p[39]}}, p});
+        end
+    endfunction
+    // Optional -0.75 dB headroom scaling of z[m] (PRECOMP_HEADROOM=1):
+    // 30057/32768 = 0.91727 (-0.750 dB), shift-add, floor rounding
+    // (arithmetic shift), applied after sat_trunc so |z|<=FS and the
+    // scaled value can never clip. Costs full-band level (-0.75 dB)
+    // in exchange for zero HF clipping at any input level.
+    function automatic logic [WIDTH-1:0] scale_headroom;
+        input logic [WIDTH-1:0] x;
+        logic signed [39:0] x40, p;
+        begin
+            x40 = $signed({{(40-WIDTH){x[WIDTH-1]}}, x});
+            // 30057 = 16384+8192+4096+1024+256+64+32+8+1
+            p = (x40 <<< 14) + (x40 <<< 13) + (x40 <<< 12) +
+                (x40 <<< 10) + (x40 <<< 8) + (x40 <<< 6) +
+                (x40 <<< 5) + (x40 <<< 3) + x40;
+            scale_headroom = (p >>> 15);
+        end
+    endfunction
+    // Newest pre-compensated sample z[m] (combinational at trigger).
+    wire [WIDTH-1:0] pre_raw_l = sat_trunc(partial_l +
+                                           mul_pre0($signed(left_data_i)));
+    wire [WIDTH-1:0] pre_raw_r = sat_trunc(partial_r +
+                                           mul_pre0($signed(right_data_i)));
+    wire [WIDTH-1:0] pre_next_l = PRECOMP_HEADROOM ?
+                                  scale_headroom(pre_raw_l) : pre_raw_l;
+    wire [WIDTH-1:0] pre_next_r = PRECOMP_HEADROOM ?
+                                  scale_headroom(pre_raw_r) : pre_raw_r;
 
     // Read address: at the trigger cycle read history[1] (current wr_ptr,
     // before the new sample lands at wr_ptr+1); during phase 0 issue the
@@ -399,6 +542,14 @@ module oversampler_fir #(
             accum_r      <= 56'd0;
             phase1_l     <= '0;
             phase1_r     <= '0;
+            partial_l    <= 56'd0;
+            partial_r    <= 56'd0;
+            pre_new_l    <= '0;
+            pre_new_r    <= '0;
+            for (int i = 0; i < 14; i++) begin
+                raw_hist_l[i] <= '0;
+                raw_hist_r[i] <= '0;
+            end
             frame_done_d <= 1'b0;
             bit_cnt_d    <= 6'd0;
         end else if (clk_en_i) begin
@@ -412,24 +563,43 @@ module oversampler_fir #(
             end
 
             if (frame_trigger) begin
-                // Newest sample bypass: accum = coeff0 * input, history
-                // write lands at wr_ptr+1 (write port above).
                 wr_ptr   <= wr_ptr + 6'd1;
                 phase    <= PHASE0;
                 mac_step <= 7'd1;
-                accum_l  <= bypass_prod_l;
-                accum_r  <= bypass_prod_r;
+                if (INVERSE_SINC) begin
+                    // Register z[m]; coeff0*z[m] folds in at mac_step 2
+                    // and the history write lands at mac_step 1, so the
+                    // burst length is unchanged. Shift raw history.
+                    accum_l   <= 56'd0;
+                    accum_r   <= 56'd0;
+                    pre_new_l <= pre_next_l;
+                    pre_new_r <= pre_next_r;
+                    for (int i = 13; i > 0; i--) begin
+                        raw_hist_l[i] <= raw_hist_l[i-1];
+                        raw_hist_r[i] <= raw_hist_r[i-1];
+                    end
+                    raw_hist_l[0] <= left_data_i;
+                    raw_hist_r[0] <= right_data_i;
+                end else begin
+                    // Newest sample bypass: accum = coeff0 * input,
+                    // history write lands at wr_ptr+1 (write port above).
+                    accum_l  <= bypass_prod_l;
+                    accum_r  <= bypass_prod_r;
+                end
             end else if (phase == PHASE0) begin
                 if (mac_step < PHASE0_TAPS) begin
-                    accum_l <= accum_l + 56'($signed(rd_data_l) *
-                                             $signed(coeff_cur));
-                    accum_r <= accum_r + 56'($signed(rd_data_r) *
-                                             $signed(coeff_cur));
+                    accum_l <= accum_l + mac_prod_l +
+                        ((INVERSE_SINC && mac_step == 7'd2) ?
+                         pre_bypass_l : 56'd0);
+                    accum_r <= accum_r + mac_prod_r +
+                        ((INVERSE_SINC && mac_step == 7'd2) ?
+                         pre_bypass_r : 56'd0);
                     mac_step <= mac_step + 7'd1;
                 end else begin
                     // Phase 0 done: load output directly (sampled by DSP
                     // at bit_cnt 33; quiet from here to the next frame
-                    // except the 2-cycle phase-1 capture below).
+                    // except the 2-cycle phase-1 capture and, with
+                    // INVERSE_SINC, the 8-cycle precomp partial below).
                     left_data_o  <= sat_trunc(accum_l);
                     right_data_o <= sat_trunc(accum_r);
                     phase    <= PHASE1;
@@ -442,6 +612,23 @@ module oversampler_fir #(
                 if (mac_step == 7'd1) begin
                     phase1_l <= rd_data_l;
                     phase1_r <= rd_data_r;
+                    phase    <= INVERSE_SINC ? PHASE_PRECOMP : PHASE_IDLE;
+                    mac_step <= 7'd0;
+                end else begin
+                    mac_step <= mac_step + 7'd1;
+                end
+            end else if (phase == PHASE_PRECOMP) begin
+                // 8 symmetric-pair terms of next frame's z[m+1] partial
+                // (all but c[0]*x[m+1]); reuses the MAC datapath in the
+                // quiet window. Step 0 loads, steps 1..7 accumulate.
+                if (mac_step == 7'd0) begin
+                    partial_l <= mac_prod_l;
+                    partial_r <= mac_prod_r;
+                end else begin
+                    partial_l <= partial_l + mac_prod_l;
+                    partial_r <= partial_r + mac_prod_r;
+                end
+                if (mac_step == 7'd7) begin
                     phase    <= PHASE_IDLE;
                     mac_step <= 7'd0;
                 end else begin

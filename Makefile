@@ -255,7 +255,32 @@ sim_bittrue_is:
 	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_is
 	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_IS -o $(BUILD_DIR)/stage_dump_is.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
 	$(VVP) $(BUILD_DIR)/stage_dump_is.vvp +outdir=$(BUILD_DIR)/bittrue_is
-	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_is --mode os --inverse-sinc
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_is --mode os --inverse-sinc --headroom
+
+# OS4 + inverse-sinc pre-compensator (OS4 coefficient set).
+sim_bittrue_os4_is:
+	@mkdir -p $(BUILD_DIR)/bittrue_os4_is
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_os4_is
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4 -DBT_IS -o $(BUILD_DIR)/stage_dump_os4_is.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_os4_is.vvp +outdir=$(BUILD_DIR)/bittrue_os4_is
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_os4_is --mode os4 --inverse-sinc --headroom
+
+# 128Fs + inverse-sinc: precomp partial precompute must not extend the
+# 65-MCK phase-0 burst (deadline ~66 MCK at 128Fs).
+sim_bittrue_128_is:
+	@mkdir -p $(BUILD_DIR)/bittrue_128_is
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_128_is
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_MCK_DIV2 -DBT_IS -o $(BUILD_DIR)/stage_dump_128_is.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_128_is.vvp +outdir=$(BUILD_DIR)/bittrue_128_is +mck_half=40
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_128_is --mode os --inverse-sinc --headroom
+
+# OS2 + inverse-sinc + -0.75 dB headroom scaling (PRECOMP_HEADROOM).
+sim_bittrue_is_hr:
+	@mkdir -p $(BUILD_DIR)/bittrue_is_hr
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_is_hr
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DBT_IS -DBT_IS_HR -o $(BUILD_DIR)/stage_dump_is_hr.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_is_hr.vvp +outdir=$(BUILD_DIR)/bittrue_is_hr
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_is_hr --mode os --inverse-sinc --headroom
 
 sim_bittrue_prefill:
 	@mkdir -p $(BUILD_DIR)/bittrue_prefill
@@ -381,8 +406,14 @@ synth_hil_os4:
 	$(ECPPACK) $(BUILD_DIR)/pcm56_ila_top_os4.config $(BUILD_DIR)/pcm56_ila_top_os4.bit
 
 # RTL constants vs design/model constants (coefficient typo guard).
+# End-to-end calib load path: ER2 -> loader -> calib_regs -> audio_dsp.
+sim_calib_chain:
+	$(IVERILOG) -g2012 -Wall -o $(BUILD_DIR)/calib_chain_tb.vvp rtl/jtagg_calib_loader.sv rtl/calib_regs.sv rtl/audio_dsp.sv sim/hil/calib_chain_tb.sv
+	$(VVP) $(BUILD_DIR)/calib_chain_tb.vvp
+
 sim_coeff:
 	python3 sim/check_coeff_drift.py
+	python3 sim/check_inverse_sinc.py
 
 # Tier-0 FIFO verification (2026-12-22): Python model random/boundary,
 # slip_xfade+jitter_monitor unit bit-true, Verilator RTL random sweep.
@@ -398,9 +429,9 @@ sim_tier0_xfade:
 sim_tier0_random:
 	python3 sim/tier0/run_rtl_random.py --seeds-per-config 18 --jobs 3
 
-sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_bittrue_os4 sim_bittrue_os4_lj sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_coeff
+sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_os4_is sim_bittrue_128_is sim_bittrue_is_hr sim_bittrue_prefill sim_bittrue_slot24 sim_bittrue_os4 sim_bittrue_os4_lj sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_calib_chain sim_coeff
 
-.PHONY: lint synth_hil synth_hil_os4 all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_coeff sim_all sim_tier0_model sim_tier0_xfade sim_tier0_random probe probe_flash reset ofl_info list_all
+.PHONY: sim_bittrue_os4_is sim_bittrue_128_is sim_bittrue_is_hr sim_calib_chain lint synth_hil synth_hil_os4 all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_calib_chain sim_coeff sim_all sim_tier0_model sim_tier0_xfade sim_tier0_random probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)

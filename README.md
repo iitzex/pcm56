@@ -12,7 +12,7 @@ Digital audio frontend for the classic Burr-Brown **PCM56** R-2R DAC, implemente
   - Write domain: incoming BCK (jittery)
   - Read domain: local MCK (clean, via Amanero)
   - **Automatic fill-level recentering**: repeats a sample when FIFO approaches empty and drops one (extra mid-frame read) when it approaches full, preventing long-term drift with asynchronous clock sources
-- **127-tap half-band FIR 2x oversampler** (passband -0.0003..+0.0002 dB to 20 kHz, stopband max -89.3 dB from 24.1 kHz at 44.1 kHz in; no inverse-sinc compensation by default, so DAC ZOH droop remains), MAC bursts at MCK rate after frame arrival, then quiet
+- **127-tap half-band FIR 2x oversampler** (passband -0.0003..+0.0002 dB to 20 kHz, stopband max -89.3 dB from 24.1 kHz at 44.1 kHz in; optional 15-tap inverse-sinc pre-compensator, off by default), MAC bursts at MCK rate after frame arrival, then quiet
 - **Audio DSP pipeline**: 24-bit → 16-bit with TPDF dither + 1st-order error-feedback noise shaping
 - **PCM56 serial transmitter** with synchronous clock-enable architecture
 - **Output reclocking**: BCK outputs driven via ODDRX1F + DCCA global clock buffer for low-jitter DAC interface
@@ -145,9 +145,17 @@ MIT. See LICENSE file.
 - `FORMAT_I2S` 1=I2S, 0=Left-Justified; `INV_BCK` output BCK polarity.
 - `ENABLE_OS` 2x FIR oversampling; `ENABLE_FIFO` async FIFO isolation.
 - `MCK_PER_BCK` 2/4/8 = MCK 128/256/512Fs.
-- `INVERSE_SINC` 1 = FIR ZOH droop compensation coefficients
-  (passband total -0.36..0.00 dB, stopband -27.1 dB; default flat
-  passband, stopband -89.3 dB, 20 kHz total -0.75 dB at 44.1 kHz in).
+- `INVERSE_SINC` 1 = 15-tap input-rate inverse-sinc pre-compensator
+  ahead of the half-band FIR (OS2/OS4 coefficient set by latch rate;
+  20 kHz residual -0.012/-0.003 dB at 44.1 kHz in, stopband unchanged
+  -89.3 dB; default off, ZOH droop -0.75/-0.18 dB remains). Build-time
+  choice for Fs_in<=48k only (no Fs detection; 88.2/96k input would
+  over-boost ~+0.56 dB), no effect in NOS mode.
+- `INVERSE_SINC_HEADROOM` 1 (default) = scale pre-compensator output
+  by -0.75 dB so the HF boost never clips (full-band level -0.75 dB);
+  0 = unity gain, near-full-scale HF peaks saturate (clip, never
+  wrap): 20 kHz sine clips above about -0.75 dBFS (OS2) /
+  -0.18 dBFS (OS4).
 - `FIFO_ADDR_WIDTH` FIFO depth 2^n frames (default 12 = 4096);
   `FIFO_PREFILL` frames to prefill before unmute (-1 = half depth,
   default; 0 = off/legacy). Centered mode: single-slip drop at 3/4

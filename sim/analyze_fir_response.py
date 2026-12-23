@@ -76,6 +76,49 @@ def halfband_ls_is(ntaps, fp=20 / 88.2, fsb=24.1 / 88.2):
     return h
 
 
+def precomp_ls(ntaps=15, latch_ratio=2):
+    """Input-rate inverse-sinc pre-compensator (symmetric FIR, DC gain ~1).
+
+    Compensating inside the 127-tap half-band cannot work well: the
+    half-band constraint H(w) + H(pi-w) = 2 (interpolation scaling) ties
+    passband boost to stopband loss at the mirror frequency (24.1 kHz for
+    20 kHz at 44.1k in). The former in-stage coeff set recovered only half
+    the droop (-0.37 dB residual at 20 kHz) and degrades the stopband
+    from -89 dB to -27 dB; full compensation in-stage would give -21 dB.
+
+    A short pre-filter at the input rate has no such constraint: it boosts
+    the input spectrum by x/sin(x) (x = pi*f/(latch_ratio*Fs_in)) up to
+    20 kHz, cosine-tapered back to unity at Fs_in/2, and the unchanged
+    half-band stage keeps its -89 dB image rejection. latch_ratio is the
+    DAC latch rate over Fs_in (2 for OS2, 4 for OS4); the two cases need
+    separate coefficient sets (sharing one set leaves ~0.56 dB error).
+    Coefficients are normalized to Fs_in, so one set covers 44.1/48 kHz.
+    """
+    c = (ntaps - 1) // 2
+    f = np.linspace(0, 0.5, 2000)              # cycles per input sample
+    x = np.pi * f / latch_ratio
+    desired = np.ones_like(f)
+    nz = f > 0
+    desired[nz] = x[nz] / np.sin(x[nz])
+    target = desired.copy()
+    w = np.full_like(f, 20.0)
+    fp = 20 / 44.1
+    m = f > fp
+    t = (f[m] - fp) / (0.5 - fp)
+    target[m] = 1 + (desired[m] - 1) * 0.5 * (1 + np.cos(np.pi * t))
+    w[m] = 1.0
+    a_mat = np.column_stack(
+        [np.ones(len(f))] +
+        [2 * np.cos(2 * np.pi * f * k) for k in range(1, c + 1)])
+    a, *_ = np.linalg.lstsq(a_mat * w[:, None], target * w, rcond=None)
+    h = np.zeros(ntaps)
+    h[c] = a[0]
+    for k in range(1, c + 1):
+        h[c - k] = a[k]
+        h[c + k] = a[k]
+    return h
+
+
 def report(h, label):
     w, resp = freqz(h, worN=16384)
     f = w / (2 * np.pi)                      # cycles per output sample

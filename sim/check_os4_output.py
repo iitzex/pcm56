@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_fir_vectors import parse_coeffs, golden, sat_trunc  # noqa: E402
+from gen_fir_vectors import parse_coeffs, parse_precomp, golden, sat_trunc  # noqa: E402
 from gen_os_stimulus import build as build_stimulus  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,8 +45,18 @@ def parse_stage2_coeffs():
 
 def cascade_expected(frames):
     """Return (exp_l, exp_r) 16-bit streams at 4Fs."""
-    p0, p1 = parse_coeffs()  # flat set: OS4 forces INVERSE_SINC off
-    stage1 = golden(frames, p0, p1)
+    p0, p1 = parse_coeffs()
+    # os4_top_tb sets INVERSE_SINC=1: apply the OS4 pre-compensator
+    # (15-tap, sat_trunc, zero pre-history) ahead of the half-band.
+    pre = parse_precomp(os4=True)
+    hist_l, hist_r = [0] * 15, [0] * 15
+    comp = []
+    for left, right in frames:
+        hist_l = [left] + hist_l[:-1]
+        hist_r = [right] + hist_r[:-1]
+        comp.append((sat_trunc(sum(c * x for c, x in zip(pre, hist_l))),
+                     sat_trunc(sum(c * x for c, x in zip(pre, hist_r)))))
+    stage1 = golden(comp, p0, p1)
     in_l, in_r = [], []
     for ph0_l, ph0_r, ph1_l, ph1_r in stage1:
         in_l += [ph0_l, ph1_l]

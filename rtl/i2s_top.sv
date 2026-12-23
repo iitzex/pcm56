@@ -10,7 +10,26 @@ module i2s_top #(
     parameter int INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
     parameter int ENABLE_FIFO= 1, // 1: Enable Async BRAM FIFO for Jitter Reduction
     parameter int MCK_PER_BCK= 4, // MCK/BCK ratio: 2=128Fs, 4=256Fs, 8=512Fs
-    parameter int INVERSE_SINC= 0, // 1: FIR ZOH droop compensation
+    // 1: 15-tap input-rate inverse-sinc pre-compensator ahead of the
+    // half-band FIR (OS2/OS4 coeff set selected by OS_FACTOR; residual
+    // -0.012/-0.003 dB at 20 kHz, 44.1k in). Build-time choice for
+    // Fs_in<=48k only: no Fs detection, enabling for 88.2/96k input
+    // over-boosts ~+0.56 dB. No effect in NOS mode (FIR bypassed).
+    // `ifdef INVERSE_SINC makes it the default for Makefile builds.
+`ifdef INVERSE_SINC
+    parameter int INVERSE_SINC= 1,
+`else
+    parameter int INVERSE_SINC= 0,
+`endif
+    // 1 (default): scale inverse-sinc pre-compensator output by
+    // -0.75 dB so HF boost never clips (full-band level -0.75 dB);
+    // 0: unity gain, near-FS HF peaks saturate in the pre-compensator.
+    // `ifdef INVERSE_SINC_NO_HEADROOM selects unity for Makefile builds.
+`ifdef INVERSE_SINC_NO_HEADROOM
+    parameter int INVERSE_SINC_HEADROOM= 0,
+`else
+    parameter int INVERSE_SINC_HEADROOM= 1,
+`endif
     parameter int FIFO_ADDR_WIDTH= 12, // FIFO depth 2^n frames (12=4096)
     parameter int FIFO_PREFILL= -1, // frames to prefill before unmute (-1=half depth, 0=off)
     parameter int RX_WIDTH    = 24, // input word width (16/20/24), left-justified into 24
@@ -32,8 +51,8 @@ module i2s_top #(
     // 128Fs cannot schedule the stage-1 MAC), and is a build-time choice
     // for Fs_in<=48k only (DAC<=192k): there is no Fs detection in RTL,
     // use OS2 for 88.2/96k sources and NOS for 176.4/192k. INVERSE_SINC
-    // is forced off in OS4 (ZOH droop at 20k is only ~-0.18 dB there;
-    // the inverse-sinc coefficient set would over-boost).
+    // (pre-compensator) works in both OS2 and OS4 with per-latch-rate
+    // coefficient sets; like OS4 it is Fs_in<=48k only.
     // `ifdef OS4 makes OS4 the parameter default for Makefile builds.
 `ifdef OS4
     parameter int OS_FACTOR  = 4,
@@ -654,8 +673,9 @@ module i2s_top #(
 
     oversampler_fir #(
         .WIDTH(24),
-        // OS4: inverse-sinc forced off (see OS_FACTOR parameter note).
-        .INVERSE_SINC(USE_OS4 ? 0 : INVERSE_SINC)
+        .INVERSE_SINC(INVERSE_SINC),
+        .PRECOMP_OS4(USE_OS4 ? 1 : 0),
+        .PRECOMP_HEADROOM(INVERSE_SINC_HEADROOM)
     ) oversampler_inst (
         .clk_i(mck_buf),
         .rst_i(active_rst),

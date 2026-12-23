@@ -24,6 +24,7 @@ DUMP = ROOT / "build" / "bittrue"
 MODE = "os"  # or "nos": FIR bypassed, dsp_in must equal fir_in sequence
 DRIFT = False  # input/output rate mismatch: fifo stage allows repeat/drop
 INVERSE_SINC = False
+HEADROOM = False
 RX_WIDTH = 24
 
 
@@ -139,13 +140,13 @@ def main():
     if MODE == "nos":
         results.append(compare("fir bypass cond->dsp_in", fir_src, dsp_in))
     elif MODE == "os4":
-        cascade = Os4CascadeModel()
+        cascade = Os4CascadeModel(inverse_sinc=INVERSE_SINC, headroom=HEADROOM)
         os4_expected = []
         for left, right in fir_src:
             os4_expected += cascade.push(left, right)
         results.append(compare("cascade fir_in->os4_out", os4_expected, dsp_in))
     else:
-        fir = FirModel(inverse_sinc=INVERSE_SINC)
+        fir = FirModel(inverse_sinc=INVERSE_SINC, headroom=HEADROOM)
         fir_expected = []
         for left, right in fir_src:
             phase0, phase1 = fir.push(left, right)
@@ -193,6 +194,7 @@ if __name__ == "__main__":
     ap.add_argument("--dir", default=str(DUMP), help="dump directory")
     ap.add_argument("--mode", choices=("os", "nos", "os4"), default="os")
     ap.add_argument("--inverse-sinc", action="store_true")
+    ap.add_argument("--headroom", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--rx-width", type=int, default=24)
     ap.add_argument("--drift", action="store_true",
                     help="allow FIFO repeat/drop in fifo stage")
@@ -201,5 +203,6 @@ if __name__ == "__main__":
     MODE = args.mode
     DRIFT = args.drift
     INVERSE_SINC = args.inverse_sinc
+    HEADROOM = args.headroom
     RX_WIDTH = args.rx_width
     sys.exit(main())

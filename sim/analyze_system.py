@@ -12,7 +12,7 @@ import numpy as np
 from scipy.signal import freqz
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_fir_vectors import parse_coeffs  # noqa: E402
+from gen_fir_vectors import parse_coeffs, parse_precomp  # noqa: E402
 
 
 def interleave(p0, p1):
@@ -24,8 +24,12 @@ def interleave(p0, p1):
     return np.array(h) / 2**23
 
 
-def analyze(label, h):
+def analyze(label, h, pre=None):
     w, resp = freqz(h, worN=32768)
+    if pre is not None:
+        # Pre-compensator runs at the input rate: f_in = 2*f_out.
+        _, pre_resp = freqz(np.array(pre) / 2**23, worN=2 * w)
+        resp = resp * pre_resp
     f_out = w / (2 * np.pi)              # cycles per output sample
     fir_db = 20 * np.log10(np.abs(resp) / 2 + 1e-15)
     zoh = np.sinc(f_out)                 # sin(pi f)/(pi f)
@@ -48,8 +52,8 @@ def analyze(label, h):
 
 def main():
     analyze("flat half-band (INVERSE_SINC=0)", interleave(*parse_coeffs()))
-    analyze("inverse-sinc (INVERSE_SINC=1)",
-            interleave(*parse_coeffs(inverse_sinc=True)))
+    analyze("inverse-sinc precomp OS2 (INVERSE_SINC=1)",
+            interleave(*parse_coeffs()), pre=parse_precomp(os4=False))
 
 
 if __name__ == "__main__":

@@ -132,6 +132,17 @@ module software_only_tb;
               "dc converges L");
         check($signed(dc_out_r) < 1000 && $signed(dc_out_r) > -1000,
               "dc converges R");
+        // Full-scale opposite-polarity step: estimator near +FS (L) /
+        // -FS (R), input jumps to the other extreme. x-dc_est exceeds
+        // signed 32 bits; output must saturate, not wrap sign.
+        dc_in_l = 24'h7FFFFF; dc_in_r = 24'h800000;
+        for (i = 0; i < 400; i++) begin
+            @(negedge clk); dc_update = 1'b1;
+            @(negedge clk); dc_update = 1'b0;
+        end
+        dc_in_l = 24'h800000; dc_in_r = 24'h7FFFFF; #1;
+        check(dc_out_l == 24'h800000, "dc FS step saturates L (no wrap)");
+        check(dc_out_r == 24'h7FFFFF, "dc FS step saturates R (no wrap)");
 
         // slip_xfade bypass exact (2-stage pipeline: output lands two
         // posedges after the update negedge)
