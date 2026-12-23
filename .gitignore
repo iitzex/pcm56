@@ -11,3 +11,6 @@ abc.history
 build/
 
 __pycache__/
+sim/random/runs/
+sim/random/covbuild/
+sim/random/dumps/
