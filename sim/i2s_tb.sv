@@ -1,5 +1,69 @@
 `timescale 1ns/1ps
 
+// -----------------------------------------------------------------------------
+// Simulation models for ECP5 primitives (DCCA, ODDRX1F, EHXPLLL)
+// -----------------------------------------------------------------------------
+module DCCA (
+    input  logic CLKI,
+    input  logic CE,
+    output logic CLKO
+);
+    assign CLKO = CLKI;  // Behavioral: just pass through
+endmodule
+
+module ODDRX1F (
+    input  logic D0,
+    input  logic D1,
+    input  logic SCLK,
+    input  logic RST,
+    output logic Q
+);
+    logic q_r;
+    always_ff @(posedge SCLK or posedge RST) begin
+        if (RST)
+            q_r <= D0;
+        else
+            q_r <= q_r ? D1 : D0;
+    end
+    assign Q = q_r;
+endmodule
+
+module EHXPLLL #(
+    parameter int CLKI_DIV = 1,
+    parameter int CLKFB_DIV = 1,
+    parameter int CLKOP_DIV = 1,
+    parameter int CLKI_FREQ = 24,
+    parameter int CLKOP_FREQ = 24,
+    parameter string FEEDBK_PATH = "CLKOP",
+    parameter int PLL_LOCK_MODE = 1,
+    parameter int ICP_CURRENT = 3,
+    parameter int LPF_RESISTOR = 4,
+    parameter int LPF_CAPACITOR = 2
+) (
+    input  logic CLKI,
+    input  logic RST,
+    input  logic CLKFB,
+    output logic CLKOP,
+    output logic LOCK,
+    output logic CLKOS,
+    output logic CLKOS2,
+    output logic CLKOS3
+);
+    // Behavioral model: pass through with lock delay
+    logic locked;
+    always_ff @(posedge CLKI or posedge RST) begin
+        if (RST)
+            locked <= 1'b0;
+        else
+            locked <= 1'b1;
+    end
+    assign CLKOP = CLKI;
+    assign LOCK = locked;
+    assign CLKOS = 1'b0;
+    assign CLKOS2 = 1'b0;
+    assign CLKOS3 = 1'b0;
+endmodule
+
 module i2s_tb;
 
     logic mck;

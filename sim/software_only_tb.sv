@@ -133,9 +133,11 @@ module software_only_tb;
         check($signed(dc_out_r) < 1000 && $signed(dc_out_r) > -1000,
               "dc converges R");
 
-        // slip_xfade bypass exact (registered output: check after update)
+        // slip_xfade bypass exact (2-stage pipeline: output lands two
+        // posedges after the update negedge)
         xf_in_l = 24'h0ABCDE; xf_update = 1'b1;
-        @(negedge clk); xf_update = 1'b0; #1;
+        @(negedge clk); xf_update = 1'b0;
+        @(posedge clk); #1;
         check(xf_out_l == 24'h0ABCDE, "xfade bypass exact");
         // Ramp input slope +1000/frame, slip to offset stream (+16000 jump):
         // fade length 16, first faded sample must be near extrapolation,
@@ -151,7 +153,8 @@ module software_only_tb;
         @(negedge clk);
         xf_in_l = 8*1000 + 16000; xf_in_r = xf_in_l; xf_slip = 1'b1;
         xf_update = 1'b1;
-        @(negedge clk); xf_update = 1'b0; xf_slip = 1'b0; #1;
+        @(negedge clk); xf_update = 1'b0; xf_slip = 1'b0;
+        @(posedge clk); #1;
         // old extrapolation = 7000+1000=8000; blend k=1/16: 8000+1000=9000
         check($signed(xf_out_l) == 9000, "xfade k=1 blend");
         for (i = 9; i <= 24; i++) begin
@@ -160,7 +163,7 @@ module software_only_tb;
             xf_update = 1'b1;
             @(negedge clk); xf_update = 1'b0;
             if (i == 23) begin
-                #1;
+                @(posedge clk); #1;
                 check(xf_out_l == xf_in_l, "xfade lands on input at k=len");
             end
         end

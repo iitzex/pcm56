@@ -2,7 +2,7 @@
 // PCM56 + ecp5-JTAGG BRAM ILA wrapper (hardware-in-the-loop stage capture)
 //
 // Wraps i2s_top with the ecp5-JTAGG debug/ILA core (sibling repo
-// ../ecp5-JTAGG, rtl/ecp5_jtagg_ila.v) so internal stage values can be
+// ../../ecp5/ecp5-JTAGG, rtl/ecp5_jtagg_ila.v) so internal stage values can be
 // captured on the board over dirtyJTAG and compared against the bit-true
 // software model (sim/bittrue/model.py) via sim/hil/ila_capture_to_stage.py.
 //
@@ -13,8 +13,12 @@
 // Probe channels (instantaneous, JTCK-synchronized):
 //   ch0 {dsp_left, dsp_right}   ch1 {stage_left, fifo_fill[12:5]}
 //   ch2 {dsp_in_left, flags}    ch3 {stage_right, fifo_fill[12:5]}
+//   ch4 calib_regs.rdata_o = {8'hC5, payload[23:0]} for last written addr
+// Runtime calibration writes (CALIB_WR_PORTS build): jtagg_calib_loader
+// decodes count-framed ER2 0x60 (start) + 4 x 7-bit LSB-first chunks of
+// {addr[3:0], data[23:0]} and writes calib_regs; read ch4 back to verify.
 // ILA channels follow at CHANNELS..CHANNELS+2 (status/data/status2);
-// host readout: ../ecp5-JTAGG/host/ila_read.py --channels 4 --out cap.csv
+// host readout: ../../ecp5/ecp5-JTAGG/host/ila_read.py --channels 5 --out cap.csv
 //
 // NOTE: ecp5-JTAGG is simulation-verified but not yet hardware-validated;
 // first board use must validate the JTAGG readout itself before trusting
@@ -56,6 +60,14 @@ module pcm56_ila_top #(
     logic        dbg_mck_buf;
     logic [12:0] dbg_fifo_fill;
     logic        dbg_slip;
+    // The coverage harness (sim/coverage/cov_hil.sv) drives the ER2 stream
+    // (toggle + 7-bit payload) to exercise the calibration write path
+    // without a TAP model; synthesis tools ignore the pragma comments.
+    logic        calib_we, er2_wr_toggle /* verilator public_flat_rw */;
+    logic [3:0]  calib_addr;
+    logic [23:0] calib_data;
+    logic [6:0]  er2_wdata /* verilator public_flat_rw */;
+    logic [31:0] dbg_calib_rdata;
 
     i2s_top #(
         .FORMAT_I2S(FORMAT_I2S),
@@ -81,6 +93,26 @@ module pcm56_ila_top #(
         .dbg_mute_o(dbg_mute),
         .dbg_rx_frame_done_o(dbg_rx_frame_done),
         .dbg_mck_buf_o(dbg_mck_buf)
+`ifdef CALIB_WR_PORTS
+        ,
+        .calib_we_i(calib_we),
+        .calib_addr_i(calib_addr),
+        .calib_data_i(calib_data),
+        .calib_rdata_o(dbg_calib_rdata)
+`endif
+    );
+
+    // ER2 calibration write path (jtck -> mck_buf CDC inside the loader).
+    jtagg_calib_loader calib_loader (
+        .clk_i(dbg_mck_buf),
+        .rst_i(!rst_ni),
+        .er2_wr_toggle_i(er2_wr_toggle),
+        .er2_wdata_i(er2_wdata),
+        .we_o(calib_we),
+        .addr_o(calib_addr),
+        .data_o(calib_data),
+        .last_addr_o(),
+        .last_data_o()
     );
 
     // Input jitter/drift monitor (CAPTURE_SRC=3): one sample per input
@@ -130,23 +162,30 @@ module pcm56_ila_top #(
     wire [31:0] probe2 = {dbg_dsp_in_left, 5'd0, dbg_fifo_valid,
                           dbg_fifo_fill[1:0]};
     wire [31:0] probe3 = {dbg_stage_right, dbg_fifo_fill[12:5]};
+    wire [31:0] probe4 = dbg_calib_rdata;
 
     // Auto arm/trigger so the board needs no extra wiring: arm once after
     // reset release, optionally trigger after AUTO_TRIGGER_SAMPLES samples.
     // No external arm/trigger pins (they were auto-placed, not in pinmap).
-    logic [15:0] arm_cnt = 16'd0;
+    // arm_cnt saturates at 32; 6 bits cover the full counted range.
+    logic [5:0]  arm_cnt = 6'd0;
     logic        auto_arm_r = 1'b0;
+    // sample_cnt freezes at the auto-trigger; bits above log2(AUTO_TRIGGER_
+    // SAMPLES)+1 can no longer toggle, so toggle coverage intentionally
+    // excludes this declaration (line/branch still gated).
+    /* verilator coverage_off */
     logic [31:0] sample_cnt = 32'd0;
+    /* verilator coverage_on */
     logic        auto_trig_r = 1'b0;
     always_ff @(posedge dbg_mck_buf or negedge rst_ni) begin
         if (!rst_ni) begin
-            arm_cnt <= 16'd0;
+            arm_cnt <= 6'd0;
             auto_arm_r <= 1'b0;
             sample_cnt <= 32'd0;
             auto_trig_r <= 1'b0;
         end else begin
-            auto_arm_r <= AUTO_ARM && (arm_cnt == 16'd16);
-            if (arm_cnt < 16'd32) arm_cnt <= arm_cnt + 16'd1;
+            auto_arm_r <= AUTO_ARM && (arm_cnt == 6'd16);
+            if (arm_cnt < 6'd32) arm_cnt <= arm_cnt + 6'd1;
             auto_trig_r <= 1'b0;
             if (sample_valid_r) begin
                 sample_cnt <= sample_cnt + 32'd1;
@@ -158,12 +197,12 @@ module pcm56_ila_top #(
     end
 
     ecp5_jtagg_ila #(
-        .CHANNELS(4),
+        .CHANNELS(5),
         .DEPTH(ILA_DEPTH),
         .POST_LEN(ILA_POST),
         .PRE_MIN(ILA_POST)
     ) ila (
-        .probes({probe3, probe2, probe1, probe0}),
+        .probes({probe4, probe3, probe2, probe1, probe0}),
         .clk(dbg_mck_buf),
         .reset_n(rst_ni),
         .arm(auto_arm_r),
@@ -172,7 +211,9 @@ module pcm56_ila_top #(
         .sample_data(sample_data_r),
         .trigger(auto_trig_r),
         .ila_triggered(),
-        .ila_frozen(ila_frozen_int)
+        .ila_frozen(ila_frozen_int),
+        .er2_wr_toggle_o(er2_wr_toggle),
+        .er2_wdata_o(er2_wdata)
     );
 
 endmodule

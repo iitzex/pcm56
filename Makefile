@@ -110,6 +110,13 @@ sim_fir:
 	$(IVERILOG) -g2012 -o $(BUILD_DIR)/fir_golden_tb.vvp rtl/oversampler_fir.sv sim/fir_golden_tb.sv
 	$(VVP) $(BUILD_DIR)/fir_golden_tb.vvp
 
+sim_nos:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DENABLE_FIFO=1 -o $(BUILD_DIR)/i2s_tb_nos.vvp $(RTL_SRC) sim/i2s_tb.sv
+	$(VVP) $(BUILD_DIR)/i2s_tb_nos.vvp
+
+VERILATOR := verilator
+
 # Async FIFO unit test: boundaries, watermarks, randomized async scoreboard.
 sim_fifo:
 	@mkdir -p $(BUILD_DIR)
@@ -172,6 +179,23 @@ sim_bittrue_nos:
 	$(IVERILOG) -g2012 -DENABLE_FIFO=1 -DBT_NOS -o $(BUILD_DIR)/stage_dump_nos.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
 	$(VVP) $(BUILD_DIR)/stage_dump_nos.vvp +outdir=$(BUILD_DIR)/bittrue_nos
 	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_nos --mode nos
+
+# Bit-true stage comparison in OS4 mode (4x oversampling).
+# Uses the Os4CascadeModel from sim/bittrue/model.py and the
+# stage_dump_tb.sv OS4 probes (fir stage2 output, dsp input/output, tx serial).
+sim_bittrue_os4:
+	@mkdir -p $(BUILD_DIR)/bittrue_os4
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_os4
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4 -o $(BUILD_DIR)/stage_dump_os4.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_os4.vvp +outdir=$(BUILD_DIR)/bittrue_os4
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_os4 --mode os4
+
+sim_bittrue_os4_lj:
+	@mkdir -p $(BUILD_DIR)/bittrue_os4_lj
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/bittrue_os4_lj
+	$(IVERILOG) -g2012 -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4 -DBT_LJ -o $(BUILD_DIR)/stage_dump_os4_lj.vvp $(RTL_SRC) sim/bittrue/stage_dump_tb.sv
+	$(VVP) $(BUILD_DIR)/stage_dump_os4_lj.vvp +outdir=$(BUILD_DIR)/bittrue_os4_lj
+	python3 sim/bittrue/compare.py --dir $(BUILD_DIR)/bittrue_os4_lj --mode os4
 
 sim_bittrue_lj:
 	@mkdir -p $(BUILD_DIR)/bittrue_lj
@@ -285,7 +309,8 @@ sim_mute:
 # Hardware-in-the-loop: PCM56 + ecp5-JTAGG BRAM ILA capture chain,
 # simulated end to end (TAP model readout -> CSV -> model comparison).
 # On the board, ila_read.py over dirtyJTAG replaces the TAP model.
-JTAGG_DIR := ../ecp5-JTAGG
+# Override with JTAGG_DIR=/path/to/ecp5-JTAGG if the sibling repo lives elsewhere.
+JTAGG_DIR ?= ../../ecp5/ecp5-JTAGG
 # Multi-seed random sweep: SEED_COUNT seeds x bittrue (300 random) + FIFO.
 SEED_COUNT ?= 10
 sim_seed_sweep:
@@ -310,19 +335,50 @@ sim_jitter:
 	@printf 'index,ch0,ch1,ch2,ch3\n0,%d,0,0,0\n1,%d,0,0,0\n2,%d,0,0,0\n3,%d,0,0,0\n' 	  $$(( (256<<16) | (500<<3) | 2 )) $$(( (258<<16) | (501<<3) | 2 )) 	  $$(( (254<<16) | (502<<3) | 3 )) $$(( (256<<16) | (503<<3) | 2 )) 	  > $(BUILD_DIR)/jitter_demo.csv
 	python3 sim/hil/analyze_jitter.py $(BUILD_DIR)/jitter_demo.csv
 
+HIL_SRC := $(RTL_SRC) rtl/jtagg_calib_loader.sv sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv
+JTAGG_RTL := $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v
+
 sim_hil:
 	@mkdir -p $(BUILD_DIR)/hil
 	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/hil
-	$(IVERILOG) -g2012 -DSIM -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb.vvp $(RTL_SRC) sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v sim/hil/pcm56_ila_tb.sv
+	$(IVERILOG) -g2012 -DSIM -DCALIB_WR_PORTS -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb.vvp $(HIL_SRC) $(JTAGG_RTL) sim/hil/pcm56_ila_tb.sv
 	$(VVP) $(BUILD_DIR)/pcm56_ila_tb.vvp
 	python3 sim/hil/ila_capture_to_stage.py $(BUILD_DIR)/hil/capture.csv --src 0 --out $(BUILD_DIR)/hil/dsp_out.txt --stimulus $(BUILD_DIR)/hil/stimulus.csv
+
+# OS4 variant of the HIL chain: identical capture + ER2 calibration write
+# checks at the 4x dsp_update rate, compared against the stage1+stage2
+# cascade bit-true model (sim/bittrue/model.py Os4CascadeModel).
+sim_hil_os4:
+	@mkdir -p $(BUILD_DIR)/hil
+	python3 sim/bittrue/gen_stimulus.py $(BUILD_DIR)/hil
+	$(IVERILOG) -g2012 -DSIM -DOS4=1 -DCALIB_WR_PORTS -DENABLE_OS=1 -DENABLE_FIFO=1 -I$(JTAGG_DIR)/tb -o $(BUILD_DIR)/pcm56_ila_tb_os4.vvp $(HIL_SRC) $(JTAGG_RTL) sim/hil/pcm56_ila_tb.sv
+	$(VVP) $(BUILD_DIR)/pcm56_ila_tb_os4.vvp
+	python3 sim/hil/ila_capture_to_stage.py $(BUILD_DIR)/hil/capture.csv --src 0 --os4 --out $(BUILD_DIR)/hil/dsp_out_os4.txt --stimulus $(BUILD_DIR)/hil/stimulus.csv
+
+# Unit test for the ER2 calibration image decoder.
+sim_calib_loader:
+	@mkdir -p $(BUILD_DIR)
+	$(IVERILOG) -g2012 -Wall -o $(BUILD_DIR)/jtagg_calib_loader_tb.vvp rtl/jtagg_calib_loader.sv sim/hil/jtagg_calib_loader_tb.sv
+	$(VVP) $(BUILD_DIR)/jtagg_calib_loader_tb.vvp
 
 # Synthesize the ILA wrapper top (JTAGG primitive, no LPF pins needed).
 synth_hil:
 	@mkdir -p $(BUILD_DIR)
-	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -p "read_verilog -sv $(RTL_SRC) sim/hil/pcm56_ila_top.sv sim/hil/jitter_monitor.sv; read_verilog $(JTAGG_DIR)/rtl/ecp5_jtagg_ila.v $(JTAGG_DIR)/rtl/ecp5_jtagg_debug.v $(JTAGG_DIR)/rtl/datapath_ila_bram.v; synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -DCALIB_WR_PORTS -p "read_verilog -sv $(HIL_SRC); read_verilog $(JTAGG_RTL); synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top.json"
 	$(NEXTPNR) --25k --package CABGA256 --speed 6 --json $(BUILD_DIR)/pcm56_ila_top.json --textcfg $(BUILD_DIR)/pcm56_ila_top.config --lpf pinmap.lpf --freq 30 --lpf-allow-unconstrained
 	$(ECPPACK) $(BUILD_DIR)/pcm56_ila_top.config $(BUILD_DIR)/pcm56_ila_top.bit
+
+# OS4 variant of the HIL build. Resources (2026-12-22, after the slip_xfade
+# de-multiplier rework): 20/28 MULT18X18D, 8353 TRELLIS_COMB, 15 DP16KD.
+# MCK timing is placement-sensitive (routing-congestion-bound ILA probe path
+# into the DSP error register): default seed 24.79 MHz FAIL vs the 25 MHz LPF
+# constraint, explicit seeds 1..4 all PASS (26.93/25.15/25.37/26.80), so pin
+# --seed 1 for a reproducible fit. See docs/os4-plan.md.
+synth_hil_os4:
+	@mkdir -p $(BUILD_DIR)
+	$(YOSYS) -DENABLE_OS=1 -DENABLE_FIFO=1 -DOS4=1 -DCALIB_WR_PORTS -p "read_verilog -sv $(HIL_SRC); read_verilog $(JTAGG_RTL); synth_ecp5 -top pcm56_ila_top -json $(BUILD_DIR)/pcm56_ila_top_os4.json"
+	$(NEXTPNR) --25k --package CABGA256 --speed 6 --json $(BUILD_DIR)/pcm56_ila_top_os4.json --textcfg $(BUILD_DIR)/pcm56_ila_top_os4.config --lpf pinmap.lpf --freq 30 --lpf-allow-unconstrained --seed 1
+	$(ECPPACK) $(BUILD_DIR)/pcm56_ila_top_os4.config $(BUILD_DIR)/pcm56_ila_top_os4.bit
 
 # RTL constants vs design/model constants (coefficient typo guard).
 sim_coeff:
@@ -342,9 +398,9 @@ sim_tier0_xfade:
 sim_tier0_random:
 	python3 sim/tier0/run_rtl_random.py --seeds-per-config 18 --jobs 3
 
-sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff
+sim_all: sim_sw sim sim_fir sim_fifo sim_drift sim_os sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_bittrue_os4 sim_bittrue_os4_lj sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_coeff
 
-.PHONY: lint synth_hil all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_coeff sim_all sim_tier0_model sim_tier0_xfade sim_tier0_random probe probe_flash reset ofl_info list_all
+.PHONY: lint synth_hil synth_hil_os4 all nos os4 flash flash_nos flash_os4 load load_nos load_os4 clean sim sim_fir sim_fifo sim_drift sim_os sim_os4 sim_bittrue sim_bittrue_nos sim_bittrue_lj sim_bittrue_lj_nos sim_bittrue_512 sim_bittrue_128 sim_bittrue_phase sim_bittrue_drift_slow sim_bittrue_drift_fast sim_bittrue_is sim_bittrue_prefill sim_bittrue_slot24 sim_mute sim_reset sim_soak sim_jitter sim_hil sim_hil_os4 sim_calib_loader sim_coeff sim_all sim_tier0_model sim_tier0_xfade sim_tier0_random probe probe_flash reset ofl_info list_all
 
 # ==============================================================================
 # 偵測與測試 (openFPGALoader)

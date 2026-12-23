@@ -4,6 +4,7 @@
 // SystemVerilog (IEEE 1800-2012) — Yosys-compatible subset.
 // Integrates capture, FIFO buffering, oversampling FIR, audio DSP, and TX stages.
 // ==============================================================================
+/* verilator lint_off UNUSEDPARAM */
 module i2s_top #(
     parameter int FORMAT_I2S = 1, // 1: I2S (default), 0: Left-Justified (LJ)
     parameter int INV_BCK    = 0, // 1: Invert bit clock internally, 0: Normal (default)
@@ -79,11 +80,15 @@ module i2s_top #(
     output logic        dbg_mute_o,
     output logic        dbg_rx_frame_done_o,
     output logic        dbg_mck_buf_o
-    // NOTE: calibration coefficients are build-time presets only for now
-    // (CAL_* parameters). A runtime write port is not exposed at the top:
-    // 65 extra IO pins break P&R auto-placement, and the JTAGG write path
-    // in the HIL wrapper is not implemented yet. calib_regs keeps its
-    // write port internally for that future integration.
+`ifdef CALIB_WR_PORTS
+    // Optional runtime calibration write/readback port, enabled only in
+    // HIL/JTAGG builds. Plain bitstreams leave we_i tied 0 and add no IO.
+    ,
+    input  logic        calib_we_i,
+    input  logic [3:0]  calib_addr_i,
+    input  logic [23:0] calib_data_i,
+    output logic [31:0] calib_rdata_o
+`endif
 );
 
     localparam logic USE_FIFO = (ENABLE_FIFO != 0);
@@ -540,14 +545,29 @@ module i2s_top #(
         .INIT_GLITCH_R(CAL_GLITCH_R_Q8),
         .INIT_XFADE_LOG2(SLIP_XFADE_LOG2),
         .INIT_NS2(NS2_HPDF)
+`ifdef CALIB_WR_PORTS
+        // HIL keeps the DSP budget below the LFE5U-25F's 28 MULT18X18D:
+        // gain terms and the 1st-order ns_coeff are elaboration constants;
+        // all other calibration registers (incl. dither_scale) stay writable.
+        ,.SUPPORT_GAIN_WR(0)
+        ,.SUPPORT_NS_COEFF_WR(0)
+`endif
     ) calib_inst (
         .clk_i(stage_clk),
         .rst_i(active_rst),
+`ifdef CALIB_WR_PORTS
+        .we_i(calib_we_i),
+        .addr_i(calib_addr_i),
+        .data_i(calib_data_i),
+        .rd_addr_i(calib_addr_i),
+        .rdata_o(calib_rdata_o),
+`else
         .we_i(1'b0),
         .addr_i(4'd0),
         .data_i(24'd0),
         .rd_addr_i(4'd0),
         .rdata_o(),
+`endif
         .comp_en_o(cal_comp_en),
         .glitch_en_o(cal_glitch_en),
         .xfade_en_o(cal_xfade_en),
@@ -937,15 +957,15 @@ module i2s_top #(
                     end
                 end
             end
-            assign bck2_o = INV_BCK ? ~stage_bck : stage_bck;
-            assign bck3_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign bck2_o = stage_bck ^ (INV_BCK != 0);
+            assign bck3_o = stage_bck ^ (INV_BCK != 0);
             assign sdo2_o = sdo2_q;
             assign le2_o  = le2_q;
             assign sdo3_o = sdo3_q;
             assign le3_o  = le3_q;
         end else begin : gen_nofifo_oddr_model
-            assign bck2_o = INV_BCK ? ~stage_bck : stage_bck;
-            assign bck3_o = INV_BCK ? ~stage_bck : stage_bck;
+            assign bck2_o = stage_bck ^ (INV_BCK != 0);
+            assign bck3_o = stage_bck ^ (INV_BCK != 0);
             assign sdo2_o = sdo2_int;
             assign le2_o  = le2_int;
             assign sdo3_o = sdo3_int;

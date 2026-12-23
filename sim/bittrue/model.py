@@ -9,12 +9,16 @@ stage instead of everything downstream of it.
 
 Stages:
   FirModel  rtl/oversampler_fir.sv  24-bit in -> phase0/phase1 24-bit out
+  Fir2Model rtl/oversampler2_fir.sv 2Fs in -> phase0/phase1 24-bit out
+                                    (OS4 stage 2, 23-tap half-band)
+  Os4CascadeModel                stage-1 + stage-2 cascade, 4Fs stream
   DspModel  rtl/audio_dsp.sv        24-bit in -> 16-bit out, TPDF dither
                                     (4 Galois LFSRs) + 1st-order error feedback
   SlipXfadeModel rtl/slip_xfade.sv  slip crossfade, registered output
   FifoControlModel rtl/i2s_top.sv   Tier 0 FIFO control, frame-level spec
                                     model for invariant checks (not cycle-true)
 """
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +27,26 @@ from gen_fir_vectors import parse_coeffs, sat_trunc  # noqa: E402
 
 MAX24 = (1 << 23) - 1
 MIN24 = -(1 << 23)
+
+
+def stage2_coeffs():
+    """Parse the 12 phase-0 Q1.23 coefficients of rtl/oversampler2_fir.sv.
+
+    The RTL table is the source of truth, same policy as FirModel/parse_coeffs
+    for stage 1.
+    """
+    rtl = Path(__file__).resolve().parents[2] / "rtl" / "oversampler2_fir.sv"
+    body = re.search(r"function automatic logic signed \[24:0\] coeff_p0;"
+                     r"(.*?)endfunction", rtl.read_text(), re.S).group(1)
+    vals = {}
+    for idx, expr in re.findall(r"4'd(\d+):\s*\w+ = ([^;]+);", body):
+        expr = expr.strip()
+        m = re.fullmatch(r"25'sd0 - 25'sd(\d+)", expr)
+        vals[int(idx)] = -int(m.group(1)) if m else \
+            int(re.fullmatch(r"25'sd(\d+)", expr).group(1))
+    coeffs = [vals[i] for i in sorted(vals)]
+    assert len(coeffs) == 12, coeffs
+    return coeffs
 
 
 class FirModel:
@@ -47,6 +71,59 @@ class FirModel:
             (sat_trunc(sum(c * x for c, x in zip(self.p1, self.hist_l))),
              sat_trunc(sum(c * x for c, x in zip(self.p1, self.hist_r)))),
         )
+
+
+class Fir2Model:
+    """23-tap half-band stage-2 FIR (2x), one 2Fs input sample per push.
+
+    Mirrors rtl/oversampler2_fir.sv: 12-deep shift history, phase 0 =
+    12-tap MAC sum >> 23 with saturation, phase 1 = pure delay = input
+    delayed 5 samples (hist[4] pre-shift). Coefficients are parsed from
+    the RTL (source of truth). push() returns (phase0_l, phase0_r,
+    phase1_l, phase1_r) for that one input sample, in stream order --
+    note the raw RTL output register presents phase1 first; the
+    re-mux into stream order happens in i2s_top (see stage_dump_tb.sv /
+    compare.py os4 mode for the raw-order check).
+    """
+
+    def __init__(self):
+        self.c2 = stage2_coeffs()
+        self.hist_l = [0] * len(self.c2)
+        self.hist_r = [0] * len(self.c2)
+
+    def push(self, left, right):
+        self.hist_l = [left] + self.hist_l[:-1]
+        self.hist_r = [right] + self.hist_r[:-1]
+        return (
+            sat_trunc(sum(c * x for c, x in zip(self.c2, self.hist_l))),
+            sat_trunc(sum(c * x for c, x in zip(self.c2, self.hist_r))),
+            # Half-band phase 1 = center tap = input delayed 5 samples.
+            self.hist_l[5], self.hist_r[5],
+        )
+
+
+class Os4CascadeModel:
+    """Stage-1 A127 half-band (2x) + stage-2 23-tap half-band (2x) = 4x.
+
+    push(left, right) consumes one input frame and returns the four 4Fs
+    24-bit output pairs in stream order: per stage-2 input m, phase0(m)
+    then phase1(m) = x[m-5]. Both coefficient sets are parsed from the
+    RTL (source of truth); arithmetic is exact integer like the RTL
+    (MAC sum >> 23, saturation, zero pre-history).
+    """
+
+    def __init__(self):
+        self.fir1 = FirModel()
+        self.fir2 = Fir2Model()
+
+    def push(self, left, right):
+        (ph0_l, ph0_r), (ph1_l, ph1_r) = self.fir1.push(left, right)
+        out = []
+        for l2, r2 in ((ph0_l, ph0_r), (ph1_l, ph1_r)):
+            a0_l, a0_r, a1_l, a1_r = self.fir2.push(l2, r2)
+            out.append((a0_l, a0_r))   # y4[2m]   = phase0(m)
+            out.append((a1_l, a1_r))   # y4[2m+1] = phase1(m)
+        return out
 
 
 # Galois LFSR parameters from rtl/audio_dsp.sv: (width, poly, reset seed)

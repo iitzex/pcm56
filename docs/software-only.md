@@ -18,13 +18,17 @@ must come from measurement; the framework ships with zeros.
 | 8 | Soft 2nd-order NS (1.2,-0.3) + HPDF dither | `rtl/audio_dsp.sv`, reg 12 | **on** (+1.0..2.5 dB SINAD model) |
 | 5 | FIFO slip crossfade concealment | `rtl/slip_xfade.sv`, reg 10 | **on**, 4 frames (`SLIP_XFADE_LOG2=2`, A/B `sim/slip_xfade_ab.py`) |
 | 6 | DC blocker (dynamic-bias alternative that needs no analog subtraction) | `rtl/dc_block.sv`, reg 11 | off |
-| 7 | Calibration register file (build-time presets; JTAGG write path not yet integrated) | `rtl/calib_regs.sv` | neutral |
+| 7 | Calibration register file (build-time presets + JTAGG ER2 runtime writes in HIL builds) | `rtl/calib_regs.sv`, `rtl/jtagg_calib_loader.sv`, `sim/hil/calib_write.py` | neutral |
 
 Register map and formats are documented in `rtl/calib_regs.sv`.
 Build-time presets: `CALIB_INIT_CTRL`, `CAL_OFF_L_Q8/R`, `CAL_GLITCH_L_Q8/R`,
 `SLIP_XFADE_LOG2`, `DC_BLOCK`. Runtime write port is deliberately
-not exposed at the top (65 IO pins break P&R auto-placement; verified);
-JTAGG-driven writes in the HIL wrapper are future work.
+not exposed at the plain top (65 IO pins break P&R auto-placement; verified);
+in HIL/JTAGG builds `CALIB_WR_PORTS` connects `calib_regs` to
+`rtl/jtagg_calib_loader.sv`, which decodes count-framed ER2 writes
+(`0x60` start + 4 x 7-bit LSB-first chunks of `{addr[3:0], data[23:0]}`)
+and echoes readback on ILA probe ch4 (`{8'hC5, payload[23:0]}`).
+See `sim/hil/README.md` for the protocol and host CLI.
 
 ## 4x oversampling (integrated 2026-12-16, parameter-gated)
 
@@ -34,7 +38,12 @@ the top (module emits phase1 first; held one slot and re-muxed),
 dsp_update at bit_cnt 1/17/33/49, INVERSE_SINC forced off, and
 unsupported combos (OS4 without FIFO, 128Fs, OS_FACTOR not in {1,2,4})
 fail elaboration. Verified by `sim/os4_top_tb.sv` (protocol + cascade
-golden, 256/512Fs and LJ) and synth/P&R (2875 LUT4, 20 MULT18).
+golden, 256/512Fs and LJ) and synth/P&R. Latest resources
+(2026-12-22, plain top, LFE5U-25F-6, after the slip_xfade
+de-multiplier/multi-cycle rework in docs/os4-plan.md): 16/28
+MULT18X18D, 3156 LUT4 + 873 CCU2C, 1933 FF, 14 DP16KD; placed MCK
+Fmax 36.72 MHz vs the 25 MHz LPF constraint (worst path is the xfade
+stage-B shift-add, no longer a DSP cascade).
 Design intent:
 
 Pure RTL: BCK stays 64Fs (2.8224 MHz at 44.1k in); the two 16-BCK gaps in
@@ -108,6 +117,7 @@ Verdicts:
   (-10 dB) for a 1-sample repeat at 1 kHz/-6 dBFS; 32/64-frame fades
   diverge (linear extrapolation), so length is clamped to 16.
 - OS4 model THD+N gain 1.4-2.0 dB (5.2 dB at -90), THD unchanged.
+- OS4 bit-true verification: `make sim_bittrue_os4` all stages 0 mismatch (3256 dsp updates, 3254 tx samples), `make sim_bittrue_os4_lj` also PASS.
 
 ## Honest limits
 
@@ -117,5 +127,5 @@ Verdicts:
 - THD numbers are from the calibrated behavioral model
   (research-notes/pcm56-jtagg-soft-verify.md), not bench measurement.
 - OS4 LE timing and feedthrough need on-board verification.
-- JTAGG write path is simulation-verified only, like the rest of
-  ecp5-JTAGG (dirtyJTAG readout not yet hardware-validated).
+- JTAGG readout and ER2 calibration write path are simulation-verified only,
+  like the rest of ecp5-JTAGG (dirtyJTAG on-board behavior not yet validated).

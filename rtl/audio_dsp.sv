@@ -64,11 +64,17 @@ module audio_dsp #(
 
     // --------------------------------------------------------------------------
     // Galois Linear Feedback Shift Registers (LFSRs) - Dual Coprime Generators
+    // Toggle coverage excludes the LFSR declarations: the Galois period is
+    // 2^N-1, so high bits (and the bit-0 feedback) cannot complete both
+    // transitions within feasible simulation time. The dither only consumes
+    // the low 8 bits, which are exercised every dsp_update.
     // --------------------------------------------------------------------------
+    /* verilator coverage_off */
     logic [31:0] lfsr_l1 = 32'hACE1ACE1;
     logic [30:0] lfsr_l2 = 'h5A5A5A5A;
     logic [28:0] lfsr_r1 = 'h12345678;
     logic [24:0] lfsr_r2 = 'h1ABCDEF;
+    /* verilator coverage_on */
 
     always_ff @(posedge clk_i or posedge rst_i) begin
         if (rst_i) begin
@@ -111,24 +117,33 @@ module audio_dsp #(
     // 181/256 ~= 0.707 for equal variance to TPDF. High-pass dither +
     // soft 2nd-order NS measured +1.0..2.5 dB SINAD at all levels in
     // the calibrated model (sim/thd_sinad_opt.py), idle spur unchanged.
+    logic signed [8:0] hpdf_l, hpdf_r;
+    // prev_rpdf bit 8 is structurally 0 (rpdf = {1'b0, lfsr[7:0]}); the
+    // 9-bit width is needed for the signed difference below.
+    /* verilator coverage_off */
     logic signed [8:0] prev_rpdf_l = '0, prev_rpdf_r = '0;
-    logic signed [IN_WIDTH:0] hpdf_l, hpdf_r;
-    // 181 = 128+32+16+4+1 (shift-add; MULT18 budget is tight in OS4)
-    function automatic logic signed [IN_WIDTH:0] mul181(
-        input logic signed [IN_WIDTH:0] v);
-        mul181 = ((v <<< 7) + (v <<< 5) + (v <<< 4) + (v <<< 2) + v) >>> 8;
+    /* verilator coverage_on */
+    // 181 = 128+32+16+4+1 (shift-add; MULT18 budget is tight in OS4).
+    // Keep the dither source at native 9-bit width so the scale product is
+    // 9x9 (1 MULT18X18D per channel) rather than 25x9 (2 per channel).
+    function automatic logic signed [8:0] mul181(
+        input logic signed [8:0] v);
+        logic signed [16:0] s;
+        s = (v <<< 7) + (v <<< 5) + (v <<< 4) + (v <<< 2) + v;
+        mul181 = s[16:8];
     endfunction
     assign hpdf_l = mul181($signed({1'b0, lfsr_l1[TRUNC_BITS-1:0]})
                            - prev_rpdf_l);
     assign hpdf_r = mul181($signed({1'b0, lfsr_r1[TRUNC_BITS-1:0]})
                            - prev_rpdf_r);
 
-    assign dither_l_ext = ((ns2_en_i ? hpdf_l
-        : $signed({{(IN_WIDTH-TRUNC_BITS){dither_l[TRUNC_BITS]}}, dither_l}))
-        * $signed({1'b0, dither_scale_i})) >>> 8;
-    assign dither_r_ext = ((ns2_en_i ? hpdf_r
-        : $signed({{(IN_WIDTH-TRUNC_BITS){dither_r[TRUNC_BITS]}}, dither_r}))
-        * $signed({1'b0, dither_scale_i})) >>> 8;
+    logic signed [17:0] dither_prod_l, dither_prod_r;
+    assign dither_prod_l = (ns2_en_i ? hpdf_l : dither_l)
+                           * $signed({1'b0, dither_scale_i});
+    assign dither_prod_r = (ns2_en_i ? hpdf_r : dither_r)
+                           * $signed({1'b0, dither_scale_i});
+    assign dither_l_ext = {{15{dither_prod_l[17]}}, dither_prod_l[17:8]};
+    assign dither_r_ext = {{15{dither_prod_r[17]}}, dither_prod_r[17:8]};
 
     // --------------------------------------------------------------------------
     // 1st-Order Error Feedback Noise Shaper
@@ -145,7 +160,11 @@ module audio_dsp #(
     logic signed [IN_WIDTH:0] y_full_l, y_full_r;
     logic signed [IN_WIDTH:0] sat_l, sat_r;
     logic [OUT_WIDTH-1:0]     quantized_l, quantized_r;
+    // y_full_prec low TRUNC_BITS bits are structural zeros (reconstructed
+    // quantization grid); toggle coverage excludes the declaration.
+    /* verilator coverage_off */
     logic signed [IN_WIDTH:0] y_full_prec_l, y_full_prec_r;
+    /* verilator coverage_on */
     logic signed [IN_WIDTH:0] next_err_l, next_err_r;
 
     // 1. Inputs sign-extended to 25 bits

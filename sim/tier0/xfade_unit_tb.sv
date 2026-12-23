@@ -119,9 +119,6 @@ module xfade_unit_tb;
             @(posedge clk); #1;
             update = 1'b0; rx_frame_done = 1'b0;
             cycle_count = cycle_count + 1;
-            $fwrite(fd, "U %0d %0d %0d %0d %0d %0d %0d\n",
-                    $signed(l), $signed(r), s, e, lg,
-                    $signed(left_out), $signed(right_out));
             updates = updates + 1;
             if (s) exp_slip_count = exp_slip_count + 1;
             saw_sample = 1'b0;
@@ -149,6 +146,12 @@ module xfade_unit_tb;
                 @(posedge clk); #1;
                 cycle_count = cycle_count + 1;
             end
+            // Dump after the idle tail: the 2-stage xfade pipeline registers
+            // the frame output one cycle after the update edge, so it is
+            // stable (and still this frame's value) here.
+            $fwrite(fd, "U %0d %0d %0d %0d %0d %0d %0d\n",
+                    $signed(l), $signed(r), s, e, lg,
+                    $signed(left_out), $signed(right_out));
             if (frames_since_reset > 0) begin
                 if (!saw_sample) begin
                     errors = errors + 1;

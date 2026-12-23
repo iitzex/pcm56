@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model import DspModel, FirModel, SlipXfadeModel  # noqa: E402
+from model import DspModel, FirModel, Fir2Model, SlipXfadeModel, Os4CascadeModel  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMP = ROOT / "build" / "bittrue"
@@ -138,6 +138,12 @@ def main():
 
     if MODE == "nos":
         results.append(compare("fir bypass cond->dsp_in", fir_src, dsp_in))
+    elif MODE == "os4":
+        cascade = Os4CascadeModel()
+        os4_expected = []
+        for left, right in fir_src:
+            os4_expected += cascade.push(left, right)
+        results.append(compare("cascade fir_in->os4_out", os4_expected, dsp_in))
     else:
         fir = FirModel(inverse_sinc=INVERSE_SINC)
         fir_expected = []
@@ -185,7 +191,7 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default=str(DUMP), help="dump directory")
-    ap.add_argument("--mode", choices=("os", "nos"), default="os")
+    ap.add_argument("--mode", choices=("os", "nos", "os4"), default="os")
     ap.add_argument("--inverse-sinc", action="store_true")
     ap.add_argument("--rx-width", type=int, default=24)
     ap.add_argument("--drift", action="store_true",

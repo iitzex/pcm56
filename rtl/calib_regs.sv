@@ -9,10 +9,10 @@
 // offset / gain / glitch terms are per-chip and per-channel; guessing them
 // can make THD worse -- see docs/software-only.md).
 //
-// Write port: single-cycle we with addr/data (24-bit payload). In the HIL
-// wrapper the write comes from ecp5-JTAGG ER1 shift-in (magic byte 0xA5 in
-// bits [31:24], payload in [23:0]); in the plain top the port is exposed
-// for a future control source and gated by ENABLE_CALIB.
+// Write port: single-cycle we with addr/data (24-bit payload). In HIL builds
+// the write is driven by rtl/jtagg_calib_loader.sv from ecp5-JTAGG ER2
+// reserved writes (0x60 start + 4 x 7-bit chunks); the plain top ties we=0
+// so calibration coefficients are build-time presets only.
 //
 // Register map (addr : payload):
 //   0 CTRL        [0] comp_en  [1] glitch_en  [2] xfade_en  [3] dc_en
@@ -39,7 +39,14 @@ module calib_regs #(
     parameter int INIT_GLITCH_R   = 0,
     parameter int INIT_XFADE_LOG2 = 0,
     parameter int INIT_DC_SHIFT   = 12,
-    parameter int INIT_NS2        = 1
+    parameter int INIT_NS2        = 1,
+    // HIL builds tie these to 0 at elaboration so Yosys keeps the associated
+    // coefficients constant and removes their multipliers (runtime-writable
+    // gain / 1st-order ns_coeff would overflow the LFE5U-25F's 28 MULT18X18D).
+    // ns_coeff is unused in the default ns2 mode; all other registers, incl.
+    // dither_scale in addr 9, remain writable.
+    parameter bit SUPPORT_GAIN_WR     = 1,
+    parameter bit SUPPORT_NS_COEFF_WR = 1
 ) (
     input  logic        clk_i,
     input  logic        rst_i,
@@ -47,7 +54,12 @@ module calib_regs #(
     input  logic [3:0]  addr_i,
     input  logic [23:0] data_i,
     input  logic [3:0]  rd_addr_i,
+    // rdata_o bits [31:24] are the constant 8'hC5 readback magic; toggle
+    // coverage on the port is excluded (the payload bits are still gated
+    // via rd_payload below).
+    /* verilator coverage_off */
     output logic [31:0] rdata_o,
+    /* verilator coverage_on */
 
     output logic        comp_en_o,
     output logic        glitch_en_o,
@@ -99,15 +111,15 @@ module calib_regs #(
                 4'd0:  ctrl_r         <= data_i[3:0];
                 4'd1:  off_l_r        <= data_i[15:0];
                 4'd2:  off_r_r        <= data_i[15:0];
-                4'd3:  gain_pos_l_r   <= data_i[15:0];
-                4'd4:  gain_neg_l_r   <= data_i[15:0];
-                4'd5:  gain_pos_r_r   <= data_i[15:0];
-                4'd6:  gain_neg_r_r   <= data_i[15:0];
+                4'd3:  if (SUPPORT_GAIN_WR) gain_pos_l_r <= data_i[15:0];
+                4'd4:  if (SUPPORT_GAIN_WR) gain_neg_l_r <= data_i[15:0];
+                4'd5:  if (SUPPORT_GAIN_WR) gain_pos_r_r <= data_i[15:0];
+                4'd6:  if (SUPPORT_GAIN_WR) gain_neg_r_r <= data_i[15:0];
                 4'd7:  glitch_l_r     <= data_i[15:0];
                 4'd8:  glitch_r_r     <= data_i[15:0];
                 4'd9:  begin
                     dither_scale_r <= data_i[8:0];
-                    ns_coeff_r     <= data_i[17:9];
+                    if (SUPPORT_NS_COEFF_WR) ns_coeff_r <= data_i[17:9];
                 end
                 4'd10: xfade_log2_r   <= data_i[2:0];
                 4'd11: dc_shift_r     <= data_i[4:0];

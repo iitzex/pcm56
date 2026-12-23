@@ -121,13 +121,19 @@ module oversampler_fir #(
             6'd61: coeff_p0 = 25'sd0 - 25'sd446;
             6'd62: coeff_p0 = 25'sd221;
             6'd63: coeff_p0 = 25'sd0 - 25'sd89;
+            /* verilator coverage_off */
             default: coeff_p0 = 25'sd0;
+            /* verilator coverage_on */
         endcase
     endfunction
 
     // Phase 1: Odd tap coefficients (scaled by 2^23). All zero except the
     // center tap; kept as a table so sim/gen_fir_vectors.py can parse and
     // verify the half-band property (RTL uses the pure-delay path below).
+    // Not executed in RTL (pure-delay phase 1), and mac_step never exceeds
+    // PHASE0_TAPS so the p0 defaults are unreachable: excluded from the
+    // coverage denominator on purpose (see sim/coverage/run_cov.py).
+    /* verilator coverage_off */
     function automatic logic signed [24:0] coeff_p1;
         input logic [5:0] idx;
         case (idx)
@@ -197,6 +203,7 @@ module oversampler_fir #(
             default: coeff_p1 = 25'sd0;
         endcase
     endfunction
+    /* verilator coverage_on */
 
     // Phase 0 inverse-sinc variant (INVERSE_SINC=1): passband boosted
     // toward x/sin(x) ZOH compensation at the cost of stopband.
@@ -268,7 +275,9 @@ module oversampler_fir #(
             6'd61: coeff_p0_is = 25'sd0 - 25'sd495;
             6'd62: coeff_p0_is = 25'sd246;
             6'd63: coeff_p0_is = 25'sd0 - 25'sd99;
+            /* verilator coverage_off */
             default: coeff_p0_is = 25'sd0;
+            /* verilator coverage_on */
         endcase
     endfunction
 
@@ -342,14 +351,27 @@ module oversampler_fir #(
     wire [5:0] mac_step_lo = mac_step[5:0];
     wire signed [24:0] coeff_cur = INVERSE_SINC ? coeff_p0_is(mac_step_lo)
                                                 : coeff_p0(mac_step_lo);
-    wire signed [24:0] coeff_0   = INVERSE_SINC ? coeff_p0_is(6'd0)
-                                                : coeff_p0(6'd0);
-    // coeff_0 is a tiny constant (-89); keep its bypass product in LUTs
-    // instead of spending sysDSP blocks on it.
-    (* nomult *) wire signed [55:0] bypass_prod_l =
-        56'($signed(left_data_i) * $signed(coeff_0));
-    (* nomult *) wire signed [55:0] bypass_prod_r =
-        56'($signed(right_data_i) * $signed(coeff_0));
+    // coeff_0 is a tiny constant (-89 plain / -99 inverse-sinc, Q1.23).
+    // A generic $mul here infers MULT18X18D even with a constant operand
+    // (the Verilator-only (* nomult *) attribute does not reach Yosys), so
+    // the newest-sample bypass product is an explicit shift-add:
+    //   89 = 64+16+8+1, 99 = 64+32+2+1.  32-bit intermediates cannot
+    // overflow (|89 * 2^23| < 2^30), and the 56-bit sign-extended
+    // negation matches the RTL $mul semantics of the former expression.
+    function automatic logic signed [55:0] mul_coeff0;
+        input logic signed [WIDTH-1:0] x;
+        logic signed [31:0] x32, p;
+        begin
+            x32 = $signed({{(32-WIDTH){x[WIDTH-1]}}, x});
+            if (INVERSE_SINC)
+                p = (x32 <<< 6) + (x32 <<< 5) + (x32 <<< 1) + x32;   // 99
+            else
+                p = (x32 <<< 6) + (x32 <<< 4) + (x32 <<< 3) + x32;   // 89
+            mul_coeff0 = -$signed({{(56-32){p[31]}}, p});
+        end
+    endfunction
+    wire signed [55:0] bypass_prod_l = mul_coeff0(left_data_i);
+    wire signed [55:0] bypass_prod_r = mul_coeff0(right_data_i);
 
     // Read address: at the trigger cycle read history[1] (current wr_ptr,
     // before the new sample lands at wr_ptr+1); during phase 0 issue the

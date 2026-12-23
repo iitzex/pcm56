@@ -63,6 +63,14 @@ module stage_dump_tb;
 `else
     localparam int XFADE_LOG2 = 2;   // production default (Tier 0)
 `endif
+// OS4 builds (compile with -DOS4; i2s_top then defaults OS_FACTOR=4):
+// four 16-BCK LE windows per frame, LE high 15 BCK / low 1 BCK, and two
+// extra stage probes (fir2_in/fir2_out, see below).
+`ifdef OS4
+    localparam int LE_HIGH_BCK = 15;
+`else
+    localparam int LE_HIGH_BCK = 16;
+`endif
     i2s_top #(.FORMAT_I2S(FORMAT_I2S), .ENABLE_FIFO(1), .ENABLE_OS(ENABLE_OS),
               .MCK_PER_BCK(MCK_PER_BCK), .INVERSE_SINC(INVERSE_SINC),
               .FIFO_PREFILL(FIFO_PREFILL), .FIFO_ADDR_WIDTH(FIFO_ADDR_WIDTH),
@@ -194,20 +202,20 @@ module stage_dump_tb;
     end
 
     // Conditioning (dc_block bypass + slip_xfade) probe: capture inputs at
-    // cond_update edge, dump registered output one MCK later.
-    logic cond_pending = 1'b0;
+    // cond_update edge, dump registered output two MCK later (slip_xfade
+    // is a 2-stage pipeline: output registers one MCK after update).
+    logic [1:0] cond_pending = 2'b00;
     logic [23:0] cond_in_l_q, cond_in_r_q;
     logic cond_slip_q, cond_en_q;
     logic [2:0] cond_log2_q;
     always @(posedge mck) begin
-        if (cond_pending) begin
+        if (cond_pending[1]) begin
             check_x({dut.cond_left, dut.cond_right}, "cond_out");
             $fwrite(fd_cond, "%0d %0d %0d %0d %0d %0d %0d %0d\n", n_cond,
                     $signed(cond_in_l_q), $signed(cond_in_r_q),
                     cond_slip_q, cond_en_q, cond_log2_q,
                     $signed(dut.cond_left), $signed(dut.cond_right));
             n_cond++;
-            cond_pending <= 1'b0;
         end
         if (started && dut.cond_update) begin
             cond_in_l_q <= dut.dc_left;
@@ -215,8 +223,8 @@ module stage_dump_tb;
             cond_slip_q <= dut.slip_event;
             cond_en_q   <= dut.cal_xfade_en;
             cond_log2_q <= dut.cal_xfade_log2;
-            cond_pending <= 1'b1;
         end
+        cond_pending <= {cond_pending[0], started && dut.cond_update};
     end
 
     // DSP input + internal state at the update edge (pre-update values),
@@ -262,18 +270,24 @@ module stage_dump_tb;
         end
     end
 
-    // Protocol assertion: LE high for exactly 16 BCK cycles per word.
+    // Protocol assertion: LE high for 16 BCK (OS2/NOS) or 15 BCK (OS4) per word.
+    // OS4: LE high 15 BCK / low 1 BCK per the I2S spec for 4x oversampling.
+    `ifdef OS4
+    localparam int LE_HIGH_BCK_EXPECT = 15;
+    `else
+    localparam int LE_HIGH_BCK_EXPECT = 16;
+    `endif
     int le_high_cycles = 0;
     int proto_errors = 0;
     always @(posedge bck2) begin
         if (started) begin
             if (le2) le_high_cycles++;
             else if (le_high_cycles != 0) begin
-                if (le_high_cycles != 16) begin
+                if (le_high_cycles != LE_HIGH_BCK_EXPECT) begin
                     proto_errors++;
                     if (proto_errors <= 5)
-                        $display("[BITTRUE] LE width %0d BCK cycles, expected 16",
-                                 le_high_cycles);
+                        $display("[BITTRUE] LE width %0d BCK cycles, expected %0d",
+                                 le_high_cycles, LE_HIGH_BCK_EXPECT);
                 end
                 le_high_cycles = 0;
             end
